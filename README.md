@@ -123,3 +123,7 @@ rulemerge list
 rulemerge check discount_percent=20 --facts seats=700 asked_to_cancel=yes --ref cus_ember
 rulemerge --rules other-rules.json list      # any file can have another name
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).

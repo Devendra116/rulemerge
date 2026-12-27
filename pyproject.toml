@@ -8,6 +8,8 @@ version = "0.1.0"
 description = "Merge conflicts, for the rules you give an AI agent."
 readme = "README.md"
 requires-python = ">=3.10"
+license = { text = "MIT" }
+classifiers = ["License :: OSI Approved :: MIT License"]
 authors = [{ name = "Devendra116", email = "chauhandevendra116@gmail.com" }]
 dependencies = ["z3-solver>=4.12"]
 

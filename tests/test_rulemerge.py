@@ -495,3 +495,10 @@ README = (Path(__file__).parent.parent / "README.md").read_text()
 def test_readme_says_numbers_are_whole():
     """CLAUDE.md section 10: decimals are not supported yet, so the README must say so and say what to do instead."""
     assert "whole number" in README and "cents" in README
+
+
+def test_the_project_has_a_license():
+    root = Path(__file__).parent.parent
+    text = (root / "LICENSE").read_text()
+    assert text.startswith("MIT License") and "Copyright (c) 2026 " in text and "THE SOFTWARE IS PROVIDED \"AS IS\"" in text
+    assert "MIT" in (root / "pyproject.toml").read_text() and "MIT" in README
