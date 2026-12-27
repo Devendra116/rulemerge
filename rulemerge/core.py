@@ -143,8 +143,8 @@ class RuleMerge:
             if waiting := self._reviewers(q["needs"], q["votes"]):
                 q["ask"] = waiting; self._save()
                 return Result(id, item["status_shown"], "Saved. One more answer is needed.", ask=waiting, options=q["options"])
-            if q["about"] != "retire": item["approved_by"] = sorted({*item["approved_by"], *q["votes"]})
-            if q["about"] in ("conflict", "retire"):
+            if q["about"] in ("approval", "conflict"): item["approved_by"] = sorted({*item["approved_by"], *q["votes"]})
+            if q["about"] in ("conflict", "retire", "redefine"):
                 self._find(answer)["gives_way_to"].append([i for i in q["rules"] if i != answer])
                 self._log(id, "rule", "resolved", by=by, gives_way=answer, to=[i for i in q["rules"] if i != answer])
         item.pop("question")
@@ -250,10 +250,19 @@ class RuleMerge:
             r = self._question(new, "approval", "review", f"Changes what '{name}' means in {len(hit)} live rule(s).", ["approve"], needs=needs, votes={new["by"]: "approve"})
             r.rules, r.changes = [x["id"] for x in hit], changes
             return r
-        for h in hit:
-            if found := next(self._logic(trial).conflicts(self._live(), h["id"]), None):
-                d.pop("proposed"); self._log(name, "definition", "rejected", by=new["by"]); self._save()
-                return Result(name, "rejected", "The new meaning makes live rules conflict. Settle those first.", rules=found[0], example=found[1])
+        live, hit_ids = self._live(), {h["id"] for h in hit}
+        # Only rules that use the name, or give way to one that does, can behave differently under the new meaning.
+        affected = [r for r in live if r["id"] in hit_ids or any(hit_ids & set(group) for group in r["gives_way_to"])]
+        try: found = next(((ids, example) for r in affected for ids, example in self._logic(trial).conflicts(live, r["id"])), None)
+        except CannotDecide as e:
+            d.pop("proposed"); self._log(name, "definition", "review", by=new["by"], note="could not be checked"); self._save()
+            return Result(name, "review", f"Could not check whether the new meaning of '{name}' is safe: {e}. Nothing changed.", rules=sorted(hit_ids))
+        if found:                                   # the old meaning stays in force until the owner settles it
+            ids, example = found
+            asked = self._question(new, "redefine", "conflict", f"The new meaning of '{name}' would leave {len(ids)} live rule(s) that can't all be followed. "
+                                   "Which one gives way? Or reject, to keep the old meaning.", ids, needs=self._needs([r for r in live if r["id"] in ids]), rules=ids)
+            asked.rules, asked.example = ids, example
+            return asked
         self.vocabulary["definitions"][name] = {"version": d["version"] + 1, "means": new["means"]}
         self._log(name, "definition", "live", by=new["by"], approved_by=new["approved_by"], version=d["version"] + 1); self._save()
         return Result(name, "live", f"Live as version {d['version'] + 1}.", changes=changes)

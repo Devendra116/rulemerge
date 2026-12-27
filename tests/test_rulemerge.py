@@ -361,3 +361,47 @@ def test_a_clash_that_cannot_be_checked_never_retires(rm, monkeypatch):
     monkeypatch.setattr(Logic, "conflicts", too_hard)
     r = rm.retire_rule(X.id, "u1")
     assert r.status == "review" and next(x for x in rm.rules if x["id"] == X.id)["status"] == "live"
+
+
+def redefine_setup(rm):
+    """large = 200+ seats. cap: large -> at most 15. save: cancelling -> exactly 20, and gives way to cap. twelve: 300+ seats -> at most 12."""
+    rm.define("large", {"fact": "seats", "is": "at_least", "value": 200}, "u2")
+    cap = rm.add_rule("cap", "u1", {"definition": "large"}, {"action": "discount", "is": "at_most", "value": 15})
+    save = rm.add_rule("save", "u1", {"fact": "cancel", "is": "equals", "value": True}, {"action": "discount", "is": "equals", "value": 20})
+    assert save.status == "conflict"; rm.resolve(save.id, save.id, "u1")
+    twelve = rm.add_rule("twelve", "u1", {"fact": "seats", "is": "at_least", "value": 300}, {"action": "discount", "is": "at_most", "value": 12})
+    assert twelve.status == "live"
+    return cap, save, twelve
+
+
+def test_a_new_meaning_cannot_uncover_a_clash_nobody_settled(rm):
+    cap, save, twelve = redefine_setup(rm)
+    at_400 = lambda d: rm.check({"discount": d}, {"seats": 400, "cancel": True}).status
+    assert clashes(rm) == []
+    assert rm.define("large", {"fact": "seats", "is": "at_least", "value": 500}, "u2").status == "review"      # the rules' owner has to agree first
+    r = rm.resolve("large", "approve", "u1")                           # save would wake up for 300 to 499 seats and clash with twelve
+    assert (r.status, sorted(r.rules), r.ask) == ("conflict", sorted([save.id, twelve.id]), ["u1"]) and r.example
+    assert rm.vocabulary["definitions"]["large"]["version"] == 1 and rm.vocabulary["definitions"]["large"]["means"]["value"] == 200   # the old meaning still rules
+    assert (at_400(12), at_400(20)) == ("allow", "block")
+    done = rm.resolve("large", save.id, "u1")                          # save gives way to twelve
+    assert done.status == "live" and rm.vocabulary["definitions"]["large"]["version"] == 2
+    assert clashes(rm) == [] and (at_400(12), at_400(20)) == ("allow", "block")           # not blocked for everything
+
+
+def test_rejecting_keeps_the_old_meaning(rm):
+    redefine_setup(rm)
+    rm.define("large", {"fact": "seats", "is": "at_least", "value": 500}, "u2"); rm.resolve("large", "approve", "u1")
+    r = rm.resolve("large", "reject", "u1")
+    d = rm.vocabulary["definitions"]["large"]
+    assert r.status == "rejected" and d["version"] == 1 and "proposed" not in d and clashes(rm) == []
+
+
+def test_a_new_meaning_that_cannot_be_checked_is_not_adopted(rm, monkeypatch):
+    from rulemerge.logic import CannotDecide, Logic
+    redefine_setup(rm)
+    rm.define("large", {"fact": "seats", "is": "at_least", "value": 500}, "u2")
+    def too_hard(self, *a, **k): raise CannotDecide("Z3 ran out of time")
+    monkeypatch.setattr(Logic, "conflicts", too_hard)
+    r = rm.resolve("large", "approve", "u1")
+    d = rm.vocabulary["definitions"]["large"]
+    assert r.status == "review" and d["version"] == 1 and d["means"]["value"] == 200 and "proposed" not in d
