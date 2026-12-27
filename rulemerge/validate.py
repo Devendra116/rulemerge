@@ -1,5 +1,7 @@
 """Checks the four files when they are read, so a wrong file stops everything loudly and names itself.
 A rule that is quietly skipped because of a typo is far worse than one that refuses to start."""
+import re
+
 from .logic import Logic
 
 STATUSES = ("open", "live", "rejected", "retired")
@@ -9,6 +11,18 @@ _text = lambda v: isinstance(v, str) and v != ""
 
 
 def _fail(name, what): raise ValueError(f"{name}: {what}")
+
+
+def valid_name(value, what="word"):
+    """Facts, actions, definitions and roles are lowercase letters, digits and underscores, starting with a letter."""
+    if not (isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_]*", value)):
+        raise ValueError(f"{value!r} is not a valid {what} name. Use lowercase letters, digits and underscores, starting with a letter")
+    return value
+
+
+def _named(file, value, what):
+    try: valid_name(value, what)
+    except ValueError as e: _fail(file, str(e))
 
 
 def check(files, vocabulary, team, rules, decisions):
@@ -33,6 +47,7 @@ def _vocabulary(name, v):
     seen = set()
     for kind in ("facts", "actions", "definitions"):
         for w, d in _section(name, v, kind).items():
+            _named(name, w, kind[:-1])
             if w in seen: _fail(name, f"'{w}' is used twice")
             seen.add(w)
             if not isinstance(d, dict): _fail(name, f"{kind[:-1]} '{w}' must be an object")
@@ -53,8 +68,10 @@ def _people(name, t, v):
     people, owners = _section(name, t, "people"), _section(name, t, "owners")
     for i, p in people.items():
         if not isinstance(p, dict) or not _text(p.get("role")): _fail(name, f"person '{i}' needs a role")
+        _named(name, p["role"], "role")
     for w, roles in owners.items():
         if not (isinstance(roles, list) and roles and all(_text(r) for r in roles)): _fail(name, f"owners of '{w}' must be a list of roles")
+        for r in roles: _named(name, r, "role")
     for w in [*v["actions"], *v["definitions"]]:          # a word nobody owns could never be approved
         if w not in owners: _fail(name, f"'{w}' has no owner. Add it under 'owners'")
 

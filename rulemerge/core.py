@@ -155,7 +155,7 @@ class RuleMerge:
     # ============================================================ people and words
 
     def add_person(self, id, name, role):
-        self._reload(); self.team["people"][id] = {"name": name, "role": role}; self._save()
+        validate.valid_name(role, "role"); self._reload(); self.team["people"][id] = {"name": name, "role": role}; self._save()
 
     def remove_person(self, id):
         self._reload(); role = self._person(id)["role"]
@@ -169,12 +169,16 @@ class RuleMerge:
 
     def add_action(self, name, type, owner, **limits):
         """Like a fact, but something the agent chooses. `owner` is the role that approves rules about it."""
+        owners = [owner] if isinstance(owner, str) else list(owner)
+        for role in owners: validate.valid_name(role, "role")
         self._reload(); self._new_word(name); self.vocabulary["actions"][name] = {"type": type, **limits}
-        self.team["owners"][name] = [owner] if isinstance(owner, str) else owner; self._save()
+        self.team["owners"][name] = owners; self._save()
 
     def define(self, name, means, by, owner=None):
         """Name a condition, or change what a name means. Rules that use the name follow it."""
         self._reload(); self._person(by)
+        validate.valid_name(name, "definition")
+        if owner is not None: validate.valid_name(owner, "role")
         old = self.vocabulary["definitions"].get(name)
         if p := self._logic().problem(means, (name,)): return Result(name, "rejected", f"{p[0].upper()}{p[1:]}.")
         if not old:
@@ -300,6 +304,7 @@ class RuleMerge:
     def _find(self, id):
         return next((r for r in self.rules if r["id"] == id), None) or self.vocabulary["definitions"].get(id, {}).get("proposed")
     def _new_word(self, name):
+        validate.valid_name(name)
         if any(name in part for part in self.vocabulary.values()): raise ValueError(f"'{name}' already exists")
     def _id(self, kind, *parts):
         n = 0

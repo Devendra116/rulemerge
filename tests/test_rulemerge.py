@@ -273,3 +273,31 @@ def test_a_mixed_up_check_is_an_error_not_an_allow(rm, action, facts, words):
     big(rm)
     with pytest.raises(ValueError, match=words): rm.check(action, facts)
     assert not [d for d in rm.decisions if d["kind"] == "check"]               # and it is not logged as a decision
+
+
+BAD_NAMES = ["approval:boss", "look:r2", "Has Space", "", "Größe", "9lives", "a-b", "UPPER", "x\n"]
+
+
+@pytest.mark.parametrize("name", BAD_NAMES)
+def test_names_follow_the_format(rm, name):
+    """CLAUDE.md section 4: facts, actions, definitions and roles are lowercase letters, digits and underscores."""
+    for call in (lambda: rm.add_fact(name, "yes_no"), lambda: rm.add_action(name, "yes_no", owner="finance"),
+                 lambda: rm.define(name, {"fact": "seats", "is": "at_least", "value": 1}, "u1"),
+                 lambda: rm.add_person("p9", "Pat", name), lambda: rm.add_action("fine_name", "yes_no", owner=name)):
+        with pytest.raises(ValueError, match="name"): call()
+
+
+def test_names_are_checked_on_load_too(tmp_path, monkeypatch):
+    for file, change in (("vocabulary", lambda v: v["facts"].update({"approval:boss": {"type": "yes_no"}})),
+                         ("people", lambda p: p["people"]["u_101"].update(role="Finance Lead!"))):
+        broken(tmp_path, monkeypatch, file, change)
+        with pytest.raises(ValueError, match=f"{file}.json.*name"): RuleMerge()
+
+
+def test_a_word_can_never_collide_with_an_internal_name():
+    """CLAUDE.md section 7: every Z3 name has a prefix by kind. A fact called 'approval:boss' must not count as boss approving."""
+    vocab = {"facts": {"approval:boss": {"type": "yes_no"}}, "actions": {"go": {"type": "yes_no"}}, "definitions": {}}
+    logic = Logic(vocab, ["boss"])
+    rule = {"id": "r", "when": {"action": "go", "is": "equals", "value": True}, "then": {"approval": "boss", "is": "required"}, "gives_way_to": []}
+    assert logic.judge(rule, [rule], {"approval:boss": True}, {"go": True}, set()) == "broken"       # nobody approved
+    assert logic.judge(rule, [rule], {"approval:boss": False}, {"go": True}, {"boss"}) == "kept"     # boss did

@@ -93,5 +93,26 @@
     "definitions": {
       "large_company": 1
     }
+  },
+  {
+    "id": "dec_568a91",
+    "kind": "check",
+    "status": "block",
+    "at": "2026-12-27T10:01:39+00:00",
+    "ref": "x",
+    "action": {
+      "discount_percent": 20
+    },
+    "facts": {
+      "seats": 700,
+      "asked_to_cancel": true
+    },
+    "approved_by": [],
+    "rules": [
+      "rule_c8aa51"
+    ],
+    "definitions": {
+      "large_company": 1
+    }
   }
 ]

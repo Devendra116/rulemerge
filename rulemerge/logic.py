@@ -24,7 +24,8 @@ class Logic:
         self.facts, self.actions, self.definitions = vocabulary["facts"], vocabulary["actions"], vocabulary["definitions"]
         self.words = self.facts | self.actions
         make = {"number": Int, "yes_no": Bool, "choice": String}
-        self.box = {w: make[d["type"]](w) for w, d in self.words.items()}
+        # every Z3 name starts with its kind (fact:, action:, approval:, look:), so a user's word can never collide with another kind
+        self.box = {w: make[d["type"]](f"{'fact' if w in self.facts else 'action'}:{w}") for w, d in self.words.items()}
         self.approval = {r: Bool(f"approval:{r}") for r in roles}
 
     # -------------------------------------------------------------- conditions
