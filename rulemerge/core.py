@@ -180,9 +180,25 @@ class RuleMerge:
 
     def remove_person(self, id):
         self._reload(); role = self._person(id)["role"]
-        if [p for p in self._holders(role)] == [id] and any(role in r for r in self.team["owners"].values()):
-            raise ValueError(f"{id} is the only {role}, and that role owns words. Add someone to the role first.")
+        if self._holders(role) == [id] and (needs := self._needing(role)):
+            raise ValueError(f"{id} is the only {role}, and {', '.join(needs)} need that role. Add someone to the role first.")
         del self.team["people"][id]; self._log(id, "person", "removed", role=role); self._save()
+
+    def _needing(self, role):
+        """What stops working, or stops loading, with nobody in this role: words it owns, rules and meanings that name its approval."""
+        named = [w for w, roles in self.team["owners"].items() if role in roles]
+        for r in self.rules:
+            if any(f"approval:{role}" in self._approvals(r[part]) for part in ("when", "then")): named.append(r["id"])
+        for n, d in self.vocabulary["definitions"].items():
+            if any(f"approval:{role}" in self._approvals(m) for m in (d["means"], d.get("proposed", {}).get("means"))) and n not in named: named.append(n)
+        return named
+
+    def _approvals(self, c):
+        if not c: return set()
+        for block in ("all", "any"):
+            if block in c: return set().union(*[self._approvals(x) for x in c[block]])
+        if "not" in c: return self._approvals(c["not"])
+        return {f"approval:{c['approval']}"} if "approval" in c else set()
 
     def add_fact(self, name, type, **limits):
         """type: number (min, max), yes_no, or choice (choices=[...])"""

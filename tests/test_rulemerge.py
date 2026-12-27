@@ -663,3 +663,17 @@ def test_add_person_refuses_an_id_that_exists(rm):
     assert rm.team["people"]["u1"] == {"name": "Raj", "role": "finance"}
     assert RuleMerge().team["people"]["u1"] == {"name": "Raj", "role": "finance"}      # and nothing was written
 
+
+
+def test_remove_person_refuses_the_last_holder_of_a_role_a_rule_needs(rm):
+    rm.add_person("u3", "Lee", "legal")
+    r = rm.add_rule("big deals need legal", "u3", {"fact": "seats", "is": "at_least", "value": 200}, {"approval": "legal", "is": "required"})
+    assert r.status == "live"
+    with pytest.raises(ValueError) as e: rm.remove_person("u3")
+    assert r.id in str(e.value) and "legal" in str(e.value)
+    assert "u3" in RuleMerge().team["people"]                                             # still there, and the setup still loads
+    rm.add_person("u4", "Kim", "legal"); rm.remove_person("u3")                           # fine once someone else holds the role
+
+
+def test_remove_person_names_the_actions_that_need_the_role(rm):
+    with pytest.raises(ValueError, match="discount"): rm.remove_person("u1")
