@@ -655,3 +655,11 @@ def test_check_never_calls_a_model(rm, monkeypatch):
     root = Path(__file__).parent.parent / "rulemerge"
     for name in ("core", "logic", "validate"):                                        # and nothing it runs on can import one
         assert not re.search(r"^\s*(from|import)\s+.*(reader|urllib|socket|http|requests|anthropic|openai)", (root / f"{name}.py").read_text(), re.M), name
+
+
+def test_add_person_refuses_an_id_that_exists(rm):
+    with pytest.raises(ValueError, match="u1.*already"):
+        rm.add_person("u1", "Someone Else", "sales")
+    assert rm.team["people"]["u1"] == {"name": "Raj", "role": "finance"}
+    assert RuleMerge().team["people"]["u1"] == {"name": "Raj", "role": "finance"}      # and nothing was written
+

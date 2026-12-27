@@ -173,7 +173,9 @@ class RuleMerge:
     # ============================================================ people and words
 
     def add_person(self, id, name, role):
-        validate.valid_name(role, "role"); self._reload(); self.team["people"][id] = {"name": name, "role": role}
+        validate.valid_name(role, "role"); self._reload()
+        if id in self.team["people"]: raise ValueError(f"{id} is already a person here. Remove them first to change their role.")
+        self.team["people"][id] = {"name": name, "role": role}
         self._log(id, "person", "added", name=name, role=role); self._save()
 
     def remove_person(self, id):
