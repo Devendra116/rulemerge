@@ -20,7 +20,7 @@ from .logic import CannotDecide, Logic
 class Result:
     """What happened to a rule or a definition."""
     id: str
-    status: str                                   # live | conflict | review | unclear | rejected
+    status: str                                   # live | conflict | review | unclear | rejected | retired
     message: str
     rules: list = field(default_factory=list)     # rules involved
     seen_in: list = field(default_factory=list)   # past decisions where this conflict really came up
@@ -186,19 +186,13 @@ class RuleMerge:
 
     def _needing(self, role):
         """What stops working, or stops loading, with nobody in this role: words it owns, rules and meanings that name its approval."""
+        logic, wanted = self._logic(), f"approval:{role}"
         named = [w for w, roles in self.team["owners"].items() if role in roles]
-        for r in self.rules:
-            if any(f"approval:{role}" in self._approvals(r[part]) for part in ("when", "then")): named.append(r["id"])
+        named += [r["id"] for r in self.rules if wanted in logic.mentions(r["when"]) | logic.mentions(r["then"])]
         for n, d in self.vocabulary["definitions"].items():
-            if any(f"approval:{role}" in self._approvals(m) for m in (d["means"], d.get("proposed", {}).get("means"))) and n not in named: named.append(n)
+            meanings = [d["means"], *([d["proposed"]["means"]] if "proposed" in d else [])]
+            if any(wanted in logic.mentions(m) for m in meanings) and n not in named: named.append(n)
         return named
-
-    def _approvals(self, c):
-        if not c: return set()
-        for block in ("all", "any"):
-            if block in c: return set().union(*[self._approvals(x) for x in c[block]])
-        if "not" in c: return self._approvals(c["not"])
-        return {f"approval:{c['approval']}"} if "approval" in c else set()
 
     def add_fact(self, name, type, **limits):
         """type: number (min, max), yes_no, or choice (choices=[...])"""
@@ -244,8 +238,10 @@ class RuleMerge:
         if found:
             ids, example = found
             if ids == [rule["id"]]:
-                rule["status"] = "rejected"; self._log(rule["id"], "rule", "rejected", by=rule["by"], text=rule["text"], why="This rule can never be followed."); self._save()
-                return Result(rule["id"], "rejected", "This rule can never be followed.", example=example)
+                rule["status"] = "rejected"
+                refused = self._turned_down(rule["by"], rule["text"], "This rule can never be followed.", rule["id"])
+                refused.example = example
+                return refused
             seen = self._seen(logic, everyone, rule["id"], ids)
             r = self._question(rule, "conflict", "conflict", f"These {len(ids)} rules can't all be followed. Which one gives way?", ids,
                                needs=self._needs([r for r in everyone if r["id"] in ids]), rules=ids)
