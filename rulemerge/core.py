@@ -1,0 +1,298 @@
+"""Rules, people and decisions, kept in four JSON files:
+
+    vocabulary.json   the words rules may use: facts, actions, definitions
+    people.json       who is on the team, and which role owns which word
+    rules.json        every rule, live or waiting
+    decisions.json    every answer given, and why
+"""
+import hashlib
+import json
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .logic import CannotDecide, Logic
+
+
+@dataclass
+class Result:
+    """What happened to a rule or a definition."""
+    id: str
+    status: str                                   # live | conflict | review | unclear | rejected
+    message: str
+    rules: list = field(default_factory=list)     # rules involved
+    seen_in: list = field(default_factory=list)   # past decisions where this conflict really came up
+    example: dict = None                          # a situation that breaks
+    ask: list = field(default_factory=list)       # people who can answer
+    options: list = field(default_factory=list)   # what they can answer
+    changes: list = field(default_factory=list)   # past decisions that would come out differently now
+    def to_dict(self): return asdict(self)
+
+
+@dataclass
+class Verdict:
+    """May the agent do this?"""
+    id: str
+    status: str                                   # allow | ask | block | unknown
+    message: str
+    rules: list = field(default_factory=list)     # rules behind the answer
+    ask: list = field(default_factory=list)       # people who could approve
+    missing: list = field(default_factory=list)   # facts needed to decide
+    @property
+    def allowed(self): return self.status == "allow"
+    def to_dict(self): return asdict(self)
+
+
+class RuleMerge:
+    def __init__(self, vocabulary=None, people=None, rules=None, decisions=None, reader=None):
+        """Four file names. Any you leave out use the default name in the current directory.
+        A file that doesn't exist yet starts empty and is created on the first change."""
+        given = {"vocabulary": vocabulary, "people": people, "rules": rules, "decisions": decisions}
+        self.files, self.reader = {k: Path(f or f"{k}.json") for k, f in given.items()}, reader
+        if len({f.resolve() for f in self.files.values()}) < 4: raise ValueError("the four files must be different")
+        if any(f.exists() for f in self.files.values()):
+            # a mistyped rules file must not quietly mean "no rules, allow everything"
+            for k, f in given.items():
+                if f and not self.files[k].exists(): raise FileNotFoundError(f"{k} file '{f}' not found")
+        self.vocabulary = self._load("vocabulary", {"facts": {}, "actions": {}, "definitions": {}})
+        self.team = self._load("people", {"people": {}, "owners": {}})
+        self.rules = self._load("rules", [])
+        self.decisions = self._load("decisions", [])
+
+    # ============================================================ check: the one call an agent needs
+
+    def check(self, action, facts, approved_by=(), ref=None):
+        """May the agent take this action, given these facts? `ref` is your own id for the case."""
+        logic = self._logic()
+        for word, v in (facts | action).items():
+            if p := logic.bad_value(word, v): raise ValueError(p)
+        for p in approved_by: self._person(p)
+        v = self._verdict(action, facts, list(approved_by))
+        v.id = self._id("dec", ref, json.dumps(action), len(self.decisions))
+        self._log(v.id, "check", v.status, ref=ref, action=action, facts=facts, approved_by=list(approved_by),
+                  rules=v.rules, definitions={n: d["version"] for n, d in self.vocabulary["definitions"].items()})
+        self._save()
+        return v
+
+    # ============================================================ rules
+
+    def add_rule(self, text, by, when=None, then=None, id=None):
+        """Add a rule. Pass `when` and `then`, or leave them out and let the reader work them out from `text`."""
+        self._person(by)
+        if then: meanings = [{"when": when or {"all": []}, "then": then}]
+        elif self.reader:
+            read = self.reader(text, self, by)
+            if not read["meanings"]: return Result("", "rejected", read.get("why") or "This doesn't state a rule.")
+            meanings = read["meanings"]
+        else: raise ValueError("pass `then`, or create RuleMerge with a reader")
+        for m in meanings:
+            for part in ("when", "then"):
+                if p := self._logic().problem(m[part]): return Result(id or "", "rejected", f"{p[0].upper()}{p[1:]}.")
+        if id and self._find(id): raise ValueError(f"id '{id}' is already used")
+        rule = {"id": id or self._id("rule", by, text), "text": text, "by": by, "status": "open", **meanings[0],
+                "gives_way_to": [], "approved_by": []}
+        rule.pop("label", None)
+        if len(meanings) > 1: rule["meanings"] = meanings
+        self.rules.append(rule)
+        return self._advance(rule)
+
+    def resolve(self, id, answer, by):
+        """Answer an open question about a rule or a definition. `answer` is one of its options."""
+        self._person(by)
+        item = self._find(id)
+        if not item or "question" not in item: raise ValueError(f"nothing is open under '{id}'")
+        q = item["question"]
+        if by not in q["ask"]: raise PermissionError(f"{by} can't answer this. It needs {' or '.join(q['ask'])}.")
+        if answer not in q["options"]: raise ValueError(f"choose one of: {', '.join(q['options'])}")
+        if answer == "reject":
+            if "means" in item: del self.vocabulary["definitions"][id]["proposed"]
+            else: item.pop("question"); item["status"] = "rejected"
+            self._log(id, "definition" if "means" in item else "rule", "rejected", by=by); self._save()
+            return Result(id, "rejected", f"Rejected by {by}.")
+        if q["about"] == "meaning":
+            item |= {k: v for k, v in item.pop("meanings")[int(answer) - 1].items() if k != "label"}
+        else:
+            q["votes"][by] = answer
+            if len(set(q["votes"].values())) > 1:
+                q["votes"] = {}; q["ask"] = self._reviewers(q["needs"], []); self._save()
+                return Result(id, item["status_shown"], "The reviewers disagree, so nothing changed.", ask=q["ask"], options=q["options"])
+            if waiting := self._reviewers(q["needs"], q["votes"]):
+                q["ask"] = waiting; self._save()
+                return Result(id, item["status_shown"], "Saved. One more answer is needed.", ask=waiting, options=q["options"])
+            item["approved_by"] = sorted({*item["approved_by"], *q["votes"]})
+            if q["about"] == "conflict":
+                self._find(answer)["gives_way_to"].append([i for i in q["rules"] if i != answer])
+                self._log(id, "rule", "resolved", by=by, gives_way=answer, to=[i for i in q["rules"] if i != answer])
+        item.pop("question")
+        return self._advance(item)
+
+    def retire_rule(self, id, by):
+        """Switch a live rule off. It stays in the file."""
+        rule = self._find(id)
+        if not rule or self._reviewers(self._needs([rule]), [by]): raise PermissionError(f"{by} can't retire {id}")
+        rule["status"] = "retired"; self._log(id, "rule", "retired", by=by); self._save()
+
+    # ============================================================ people and words
+
+    def add_person(self, id, name, role):
+        self.team["people"][id] = {"name": name, "role": role}; self._save()
+
+    def remove_person(self, id):
+        role = self._person(id)["role"]
+        if [p for p in self._holders(role)] == [id] and any(role in r for r in self.team["owners"].values()):
+            raise ValueError(f"{id} is the only {role}, and that role owns words. Add someone to the role first.")
+        del self.team["people"][id]; self._save()
+
+    def add_fact(self, name, type, **limits):
+        """type: number (min, max), yes_no, or choice (choices=[...])"""
+        self._new_word(name); self.vocabulary["facts"][name] = {"type": type, **limits}; self._save()
+
+    def add_action(self, name, type, owner, **limits):
+        """Like a fact, but something the agent chooses. `owner` is the role that approves rules about it."""
+        self._new_word(name); self.vocabulary["actions"][name] = {"type": type, **limits}
+        self.team["owners"][name] = [owner] if isinstance(owner, str) else owner; self._save()
+
+    def define(self, name, means, by, owner=None):
+        """Name a condition, or change what a name means. Rules that use the name follow it."""
+        self._person(by)
+        old = self.vocabulary["definitions"].get(name)
+        if p := self._logic().problem(means, (name,)): return Result(name, "rejected", f"{p[0].upper()}{p[1:]}.")
+        if not old:
+            self._new_word(name)
+            self.vocabulary["definitions"][name] = {"version": 1, "means": means}
+            self.team["owners"][name] = [owner or self._person(by)["role"]]
+            self._log(name, "definition", "live", by=by, version=1); self._save()
+            return Result(name, "live", "Defined.")
+        old["proposed"] = {"id": name, "means": means, "by": by, "status": "open", "approved_by": []}
+        return self._advance_definition(name)
+
+    # ============================================================ moving things forward
+
+    def _advance(self, rule):
+        if "means" in rule: return self._advance_definition(rule["id"])
+        if "meanings" in rule:
+            lines = "".join(f"\n  {n}. {m['label']}" for n, m in enumerate(rule["meanings"], 1))
+            return self._question(rule, "meaning", "unclear", f"This can mean {len(rule['meanings'])} things:{lines}", [str(n) for n in range(1, len(rule["meanings"]) + 1)], ask=[rule["by"]])
+        everyone, logic = self._live() + [rule], self._logic()
+        try: found = next(logic.conflicts(everyone, rule["id"]), None)
+        except CannotDecide as e: return self._question(rule, "check", "review", f"Could not be checked: {e}.", [], needs=self._needs([rule]))
+        if found:
+            ids, example = found
+            if ids == [rule["id"]]:
+                rule["status"] = "rejected"; self._save()
+                return Result(rule["id"], "rejected", "This rule can never be followed.", example=example)
+            seen = [d for d in self._past() if self._really(logic, everyone, rule["id"], ids, d)]
+            r = self._question(rule, "conflict", "conflict", f"These {len(ids)} rules can't all be followed. Which one gives way?", ids,
+                               needs=self._needs([r for r in everyone if r["id"] in ids]), rules=ids)
+            r.rules, r.example, r.seen_in = ids, example, [d["ref"] or d["id"] for d in seen]
+            return r
+        needs = self._needs([rule])
+        if self._reviewers(needs, [rule["by"], *rule["approved_by"]]):
+            return self._question(rule, "approval", "review", "Fits every live rule. Needs an owner's approval.", ["approve"], needs=needs, votes={rule["by"]: "approve"})
+        before = self._replay()
+        rule["status"] = "live"; rule["approved_by"] = rule["approved_by"] or [rule["by"]]; rule.pop("status_shown", None)
+        self._log(rule["id"], "rule", "live", by=rule["by"], approved_by=rule["approved_by"]); self._save()
+        return Result(rule["id"], "live", "Live.", changes=self._differences(before))
+
+    def _advance_definition(self, name):
+        d = self.vocabulary["definitions"][name]; new, logic = d["proposed"], self._logic()
+        hit = [r for r in self._live() if name in logic.mentions(r["when"]) | logic.mentions(r["then"])]
+        needs, before = [self.team["owners"][name], *self._needs(hit)], self._replay()
+        trial = {**self.vocabulary, "definitions": {**self.vocabulary["definitions"], name: {"means": new["means"]}}}
+        changes = self._differences(before, trial)
+        if self._reviewers(needs, [new["by"], *new["approved_by"]]):
+            r = self._question(new, "approval", "review", f"Changes what '{name}' means in {len(hit)} live rule(s).", ["approve"], needs=needs, votes={new["by"]: "approve"})
+            r.rules, r.changes = [x["id"] for x in hit], changes
+            return r
+        for h in hit:
+            if found := next(self._logic(trial).conflicts(self._live(), h["id"]), None):
+                d.pop("proposed"); self._log(name, "definition", "rejected", by=new["by"]); self._save()
+                return Result(name, "rejected", "The new meaning makes live rules conflict. Settle those first.", rules=found[0], example=found[1])
+        self.vocabulary["definitions"][name] = {"version": d["version"] + 1, "means": new["means"]}
+        self._log(name, "definition", "live", by=new["by"], approved_by=new["approved_by"], version=d["version"] + 1); self._save()
+        return Result(name, "live", f"Live as version {d['version'] + 1}.", changes=changes)
+
+    def _question(self, item, about, status, message, options, ask=None, needs=None, votes=None, **extra):
+        votes = {p: a for p, a in (votes or {}).items() if any(self._person(p)["role"] in g for g in needs)}
+        ask = ask or self._reviewers(needs, votes)
+        item["question"] = {"about": about, "ask": ask, "options": [*options, "reject"], "needs": needs or [], "votes": votes, **extra}
+        item["status_shown"] = status
+        self._log(item["id"], "definition" if "means" in item else "rule", status, by=item["by"], ask=ask, **extra); self._save()
+        return Result(item["id"], status, message, ask=ask, options=[*options, "reject"])
+
+    # ============================================================ inside
+
+    def _verdict(self, action, facts, approved_by, vocabulary=None):
+        logic, live = self._logic(vocabulary), self._live()
+        roles = {self.team["people"][p]["role"] for p in approved_by if p in self.team["people"]}
+        about = [r for r in live if not (used := (logic.mentions(r["when"]) | logic.mentions(r["then"])) & set(logic.actions)) or used & set(action)]
+        try:
+            found = {r["id"]: logic.judge(r, live, facts, action, roles) for r in about}
+            broken = [i for i, x in found.items() if x == "broken"]
+            if broken:
+                need = {w[9:] for i in broken for w in logic.mentions(self._find(i)["then"]) if w.startswith("approval:")}
+                if need and all(logic.judge(r, live, facts, action, roles | need) != "broken" for r in about):
+                    return Verdict("", "ask", f"Needs approval. {self._quote(broken)}", broken, [p for role in sorted(need) for p in self._holders(role)])
+                return Verdict("", "block", self._quote(broken), broken)
+        except CannotDecide as e: return Verdict("", "unknown", f"Could not be checked: {e}.")
+        if unsure := [i for i, x in found.items() if x == "unknown"]:
+            used = set().union(*[logic.mentions(self._find(i)["when"]) | logic.mentions(self._find(i)["then"]) for i in unsure])
+            missing = sorted((used & set(logic.words)) - set(facts) - set(action))
+            return Verdict("", "unknown", f"Can't tell without: {', '.join(missing)}.", unsure, missing=missing)
+        return Verdict("", "allow", "Every rule allows this.")
+
+    def _past(self):
+        """Past checks, one per case and action, newest wins."""
+        return list({(d["ref"], json.dumps(d["action"]), json.dumps(d["facts"])): d for d in self.decisions if d["kind"] == "check"}.values())
+
+    def _really(self, logic, rules, about, ids, d):
+        used = set().union(*[logic.mentions(r["when"]) for r in rules if r["id"] in ids]) & set(logic.facts)
+        return used <= set(d["facts"]) and any(set(g) == set(ids) for g, _ in logic.conflicts(rules, about, d["facts"]))
+
+    def _replay(self, vocabulary=None):
+        return {d["id"]: (d, self._verdict(d["action"], d["facts"], d["approved_by"], vocabulary).status) for d in self._past()}
+
+    def _differences(self, before, vocabulary=None):
+        after = self._replay(vocabulary)
+        return [{"case": d["ref"] or i, "action": d["action"], "was": was, "now": after[i][1]} for i, (d, was) in before.items() if after[i][1] != was]
+
+    def _needs(self, rules):
+        """The groups of roles that must agree: whoever owns each action or approval these rules touch."""
+        logic, out = self._logic(), []
+        for r in rules:
+            then = {w for w in logic.mentions(r["then"]) if w in logic.actions or w.startswith("approval:")}
+            for w in sorted(then):
+                group = [w[9:]] if w.startswith("approval:") else self.team["owners"][w]
+                if group not in out: out.append(group)
+        return out
+
+    def _reviewers(self, needs, votes):
+        voted = {self.team["people"][p]["role"] for p in votes if p in self.team["people"]}
+        return sorted({p for g in needs if not voted & set(g) for role in g for p in self._holders(role)})
+
+    def _holders(self, role): return [i for i, p in self.team["people"].items() if p["role"] == role]
+    def _person(self, id):
+        if id not in self.team["people"]: raise PermissionError(f"no person with id '{id}'")
+        return self.team["people"][id]
+    def _live(self): return [r for r in self.rules if r["status"] == "live"]
+    def _logic(self, vocabulary=None): return Logic(vocabulary or self.vocabulary, sorted({p["role"] for p in self.team["people"].values()}))
+    def _quote(self, ids): return " ".join(f"{i} says \"{self._find(i)['text']}\"." for i in ids)
+    def _find(self, id):
+        return next((r for r in self.rules if r["id"] == id), None) or self.vocabulary["definitions"].get(id, {}).get("proposed")
+    def _new_word(self, name):
+        if any(name in part for part in self.vocabulary.values()): raise ValueError(f"'{name}' already exists")
+    def _id(self, kind, *parts):
+        n = 0
+        while True:
+            id = f"{kind}_{hashlib.sha256(repr((*parts, n)).encode()).hexdigest()[:6]}"
+            if not self._find(id) and all(d["id"] != id for d in self.decisions): return id
+            n += 1
+    def _log(self, id, kind, status, **more):
+        self.decisions.append({"id": id, "kind": kind, "status": status, "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), **more})
+    def _load(self, name, empty):
+        f = self.files[name]
+        return json.loads(f.read_text()) if f.exists() else empty
+    def _save(self):
+        for name, data in (("vocabulary", self.vocabulary), ("people", self.team), ("rules", self.rules), ("decisions", self.decisions)):
+            f = self.files[name]; tmp = f.with_name(f.name + ".tmp"); f.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(data, indent=2) + "\n"); tmp.replace(f)

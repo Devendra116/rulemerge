@@ -1,0 +1,181 @@
+"""python -m pytest    The first test compares Z3 with trying every possibility by hand."""
+import itertools
+import json
+import operator
+import random
+from types import SimpleNamespace
+
+import pytest
+
+from rulemerge import RuleMerge
+from rulemerge.logic import Logic
+from rulemerge.reader import llm_reader
+
+OPS = {"equals": operator.eq, "more_than": operator.gt, "at_least": operator.ge, "less_than": operator.lt, "at_most": operator.le,
+       "one_of": lambda a, b: a in b}
+V = {"facts": {"f": {"type": "number", "min": 0, "max": 3}, "g": {"type": "yes_no"}, "h": {"type": "choice", "choices": ["a", "b"]}},
+     "actions": {"x": {"type": "number", "min": 0, "max": 3}, "y": {"type": "yes_no"}}, "definitions": {}}
+
+
+def holds(c, v):
+    if "all" in c: return all(holds(x, v) for x in c["all"])
+    if "any" in c: return any(holds(x, v) for x in c["any"])
+    if "not" in c: return not holds(c["not"], v)
+    if "approval" in c: return v["ok"] == (c["is"] == "required")
+    return OPS[c["is"]](v[c.get("fact") or c["action"]], c["value"])
+
+
+def a_test(rnd, kind):
+    if kind == "action" and rnd.random() < .25: return {"approval": "boss", "is": rnd.choice(["required", "skipped"])}
+    w = rnd.choice(list(V[kind + "s"])); t = V[kind + "s"][w]["type"]
+    if t == "number": return {kind: w, "is": rnd.choice(["equals", "more_than", "at_least", "less_than", "at_most"]), "value": rnd.randint(0, 3)}
+    if t == "yes_no": return {kind: w, "is": "equals", "value": rnd.random() < .5}
+    return {kind: w, "is": "one_of", "value": rnd.choice([["a"], ["b"], ["a", "b"]])}
+
+
+def a_condition(rnd, kinds):
+    tests = [a_test(rnd, rnd.choice(kinds)) for _ in range(rnd.randint(1, 2))]
+    c = {rnd.choice(["all", "any"]): tests}
+    return {"not": c} if rnd.random() < .2 else c
+
+
+def test_conflicts_match_brute_force():
+    """Every clash reported is real, each rule in it is needed, and none goes unnoticed."""
+    rnd, facts = random.Random(11), [dict(zip("fgh", x)) for x in itertools.product(range(4), (True, False), "ab")]
+    actions = [dict(zip(("x", "y", "ok"), x)) for x in itertools.product(range(4), (True, False), (True, False))]
+    checked = clashes = 0
+    while checked < 300:
+        rules = [{"id": f"r{i}", "when": a_condition(rnd, ["fact", "fact", "action"]), "then": a_condition(rnd, ["action"]), "gives_way_to": []} for i in range(rnd.randint(2, 4))]
+        if rnd.random() < .4: rules[0]["gives_way_to"] = [["r1"]]
+        by_id, about = {r["id"]: r for r in rules}, rules[-1]["id"]
+        def kept(r, v):
+            yields = any(all(holds(by_id[i]["when"], v) for i in g) for g in r["gives_way_to"])
+            return yields or not holds(r["when"], v) or holds(r["then"], v)
+        stuck = lambda ids, f: not any(all(kept(by_id[i], f | a) for i in ids) for a in actions)
+        if any(stuck([i for i in by_id if i != about], f) for f in facts): continue      # live rules are always settled first
+        got = list(Logic(V, ["boss"]).conflicts(rules, about))
+        for ids, example in got:
+            assert stuck(ids, example) and not any(stuck([x for x in ids if x != i], example) for i in ids)
+        assert bool(got) == any(stuck(list(by_id), f) for f in facts)
+        checked += 1; clashes += bool(got)
+    assert clashes >= 20                    # enough real clashes for the test to mean something
+
+
+@pytest.fixture
+def rm(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    rm = RuleMerge()
+    rm.add_person("u1", "Raj", "finance"); rm.add_person("u2", "Priya", "sales")
+    rm.add_fact("seats", "number", min=1, max=5000); rm.add_fact("cancel", "yes_no"); rm.add_action("discount", "number", owner="finance", min=0, max=100)
+    return rm
+
+
+def big(rm, by="u1"): return rm.add_rule("max 15 for big", by, {"fact": "seats", "is": "at_least", "value": 200}, {"action": "discount", "is": "at_most", "value": 15})
+def save(rm, by="u2"): return rm.add_rule("20 to cancelers", by, {"fact": "cancel", "is": "equals", "value": True}, {"action": "discount", "is": "equals", "value": 20})
+
+
+def test_owner_goes_live_others_need_approval(rm):
+    assert big(rm).status == "live"
+    r = rm.add_rule("max 50", "u2", None, {"action": "discount", "is": "at_most", "value": 50})
+    assert (r.status, r.ask) == ("review", ["u1"]) and len(rm._live()) == 1
+    assert rm.resolve(r.id, "approve", "u1").status == "live"
+
+
+def test_conflict_needs_the_owner_and_stays_settled(rm):
+    a, b = big(rm), save(rm)
+    assert b.status == "conflict" and set(b.rules) == {a.id, b.id}
+    with pytest.raises(PermissionError): rm.resolve(b.id, a.id, "u2")
+    assert rm.resolve(b.id, a.id, "u1").status == "live"
+    assert rm.check({"discount": 20}, {"seats": 900, "cancel": True}).allowed
+    assert rm.check({"discount": 20}, {"seats": 900, "cancel": False}).status == "block"
+
+
+def test_waiting_rules_have_no_effect(rm):
+    save(rm); assert rm.check({"discount": 3}, {"seats": 5, "cancel": True}).allowed
+
+
+def test_missing_facts_are_never_allowed(rm):
+    big(rm); v = rm.check({"discount": 20}, {})
+    assert (v.status, v.missing) == ("unknown", ["seats"])
+
+
+def test_unknown_words_values_and_people_are_refused(rm):
+    assert rm.add_rule("x", "u1", {"fact": "region", "is": "equals", "value": "EU"}, {"action": "discount", "is": "at_most", "value": 5}).status == "rejected"
+    with pytest.raises(ValueError): rm.check({"discount": 200}, {})
+    with pytest.raises(ValueError): rm.check({"refund": 1}, {})
+    with pytest.raises(PermissionError): big(rm, by="stranger")
+
+
+def test_approval(rm):
+    rm.add_rule("ask me", "u1", {"action": "discount", "is": "more_than", "value": 0}, {"approval": "finance", "is": "required"})
+    assert rm.check({"discount": 5}, {}).status == "ask" and rm.check({"discount": 5}, {}, approved_by=["u2"]).status == "ask"
+    assert rm.check({"discount": 5}, {}, approved_by=["u1"]).allowed
+
+
+def test_new_meaning_waits_for_everyone_it_affects(rm):
+    rm.define("large", {"fact": "seats", "is": "at_least", "value": 200}, by="u2")
+    rm.add_rule("cap", "u1", {"definition": "large"}, {"action": "discount", "is": "at_most", "value": 15})
+    rm.check({"discount": 20}, {"seats": 100, "cancel": False}, ref="c1")
+    r = rm.define("large", {"fact": "seats", "is": "at_least", "value": 50}, by="u2")
+    assert r.status == "review" and r.ask == ["u1"] and r.changes[0]["now"] == "block"
+    assert rm.check({"discount": 20}, {"seats": 100, "cancel": False}).allowed
+    assert rm.resolve("large", "approve", "u1").status == "live"
+    assert rm.check({"discount": 20}, {"seats": 100, "cancel": False}).status == "block"
+    r = rm.define("large", {"fact": "seats", "is": "at_least", "value": 9}, by="u2"); rm.resolve("large", "reject", "u1")
+    assert rm.vocabulary["definitions"]["large"]["version"] == 2
+
+
+def test_everything_survives_a_restart(rm):
+    big(rm); b = save(rm); again = RuleMerge()
+    assert again.resolve(b.id, b.id, "u1").status == "live"
+    assert sorted(p.name for p in rm.files["rules"].resolve().parent.iterdir()) == ["decisions.json", "people.json", "rules.json", "vocabulary.json"]
+
+
+def test_file_names_can_be_mixed_with_defaults(rm, tmp_path):
+    big(rm); (tmp_path / "rules.json").rename(tmp_path / "sales-rules.json")
+    assert len(RuleMerge(rules="sales-rules.json").rules) == 1
+    with pytest.raises(FileNotFoundError): RuleMerge(rules="sales-rulez.json")
+    with pytest.raises(ValueError): RuleMerge(rules="people.json")
+
+
+def test_reader_drafts_but_the_vocabulary_decides(tmp_path, rm):
+    seen = {}
+    def model(answer):
+        def post(url, key, body): seen.update(url=url, key=key, **body); return {"choices": [{"finish_reason": "stop", "message": {"content": "```json\n" + json.dumps(answer) + "\n```"}}]}
+        return llm_reader(model="m", base_url="http://x/v1/", api_key="k", post=post)
+    t = lambda w, i, v: {"word": w, "is": i, "value": v}
+    m = lambda label, when, then: {"label": label, "when": when, "then": then}
+    rm.reader = model({"why": "", "meanings": [m("a", [[t("cancel", "equals", True)]], [t("discount", "equals", 5)]), m("b", [], [t("discount", "equals", 5)])]})
+    r = rm.add_rule("vague", "u1"); assert (r.status, r.ask, r.options) == ("unclear", ["u1"], ["1", "2", "reject"])
+    assert rm.resolve(r.id, "1", "u1").status == "live"
+    rm.reader = model({"why": "", "meanings": [m("a", [[t("moon", "equals", True)]], [t("discount", "equals", 5)])]})
+    assert rm.add_rule("invented word", "u1").status == "rejected"
+    assert (seen["url"], seen["key"], seen["model"]) == ("http://x/v1/chat/completions", "k", "m")
+    rm.reader = model({"why": "It's a joke.", "meanings": []}); assert rm.add_rule("lol 90%", "u1").message == "It's a joke."
+
+
+def test_reader_http_is_safe_and_forgiving(rm):
+    import threading, http.server
+    from rulemerge import reader
+    got = {}
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_POST(self):
+            n = int(self.headers["Content-Length"]); body = json.loads(self.rfile.read(n))
+            if self.path.startswith("/hop"): self.send_response(302); self.send_header("Location", f"http://127.0.0.1:{s.server_port}/final"); self.end_headers(); return
+            got.setdefault("auth", []).append((self.path, self.headers["Authorization"]))
+            if "response_format" in body and self.path.startswith("/strict"): self.send_response(400); self.end_headers(); self.wfile.write(b"no json_schema, key k"); return
+            self.send_response(200); self.end_headers()
+            self.wfile.write(json.dumps({"choices": [{"message": {"content": [{"type": "text", "text": '{"why":"nope","meanings":[]}'}]}}]}).encode())
+    s = http.server.HTTPServer(("127.0.0.1", 0), H); threading.Thread(target=s.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{s.server_port}"
+    with pytest.raises(ConnectionError): reader._post(base + "/hop", "k", {})          # a redirect is never followed, so the key goes nowhere else
+    assert "auth" not in got
+    assert reader.llm_reader(model="m", base_url=base + "/strict", api_key="k")("lol", rm, "u1")["why"] == "nope"   # retried without response_format
+    for bad in ("file:///etc/passwd", "ftp://x/y", "http://example.com/v1", "https://user:pw@example.com/v1"):
+        with pytest.raises(ValueError): reader._check_url(bad)
+    reader._check_url("https://api.openai.com/v1"); reader._check_url("http://localhost:11434/v1")
+    junk = lambda content: reader.llm_reader(model="m", api_key="k", post=lambda *a: {"choices": [{"message": {"content": content}}]})
+    for c in (None, "no json", '{"meanings": null}', '{"why": "", "meanings": [{"label": "a", "when": [], "then": "x"}]}'):
+        assert junk(c)("x", rm, "u1")["meanings"] == []     # garbage in, a clean refusal out; never a crash
+

@@ -1,0 +1,44 @@
+[
+  {
+    "id": "rule_c8aa51",
+    "text": "Large companies never get more than 15% off",
+    "by": "u_101",
+    "status": "live",
+    "when": {
+      "definition": "large_company"
+    },
+    "then": {
+      "action": "discount_percent",
+      "is": "at_most",
+      "value": 15
+    },
+    "gives_way_to": [],
+    "approved_by": [
+      "u_101"
+    ]
+  },
+  {
+    "id": "rule_821c29",
+    "text": "Give 20% to anyone who asks to cancel",
+    "by": "u_102",
+    "status": "live",
+    "when": {
+      "fact": "asked_to_cancel",
+      "is": "equals",
+      "value": true
+    },
+    "then": {
+      "action": "discount_percent",
+      "is": "equals",
+      "value": 20
+    },
+    "gives_way_to": [
+      [
+        "rule_c8aa51"
+      ]
+    ],
+    "approved_by": [
+      "u_101"
+    ]
+  }
+]

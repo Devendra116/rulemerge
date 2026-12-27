@@ -1,0 +1,97 @@
+[
+  {
+    "id": "large_company",
+    "kind": "definition",
+    "status": "live",
+    "at": "2026-12-27T06:15:53+00:00",
+    "by": "u_102",
+    "version": 1
+  },
+  {
+    "id": "dec_6bef20",
+    "kind": "check",
+    "status": "allow",
+    "at": "2026-12-27T06:15:53+00:00",
+    "ref": "cus_ember",
+    "action": {
+      "discount_percent": 20
+    },
+    "facts": {
+      "seats": 700,
+      "asked_to_cancel": true,
+      "region": "US"
+    },
+    "approved_by": [],
+    "rules": [],
+    "definitions": {
+      "large_company": 1
+    }
+  },
+  {
+    "id": "rule_c8aa51",
+    "kind": "rule",
+    "status": "live",
+    "at": "2026-12-27T06:15:53+00:00",
+    "by": "u_101",
+    "approved_by": [
+      "u_101"
+    ]
+  },
+  {
+    "id": "rule_821c29",
+    "kind": "rule",
+    "status": "conflict",
+    "at": "2026-12-27T06:15:53+00:00",
+    "by": "u_102",
+    "ask": [
+      "u_101"
+    ],
+    "rules": [
+      "rule_c8aa51",
+      "rule_821c29"
+    ]
+  },
+  {
+    "id": "rule_821c29",
+    "kind": "rule",
+    "status": "resolved",
+    "at": "2026-12-27T06:15:53+00:00",
+    "by": "u_101",
+    "gives_way": "rule_821c29",
+    "to": [
+      "rule_c8aa51"
+    ]
+  },
+  {
+    "id": "rule_821c29",
+    "kind": "rule",
+    "status": "live",
+    "at": "2026-12-27T06:15:53+00:00",
+    "by": "u_102",
+    "approved_by": [
+      "u_101"
+    ]
+  },
+  {
+    "id": "dec_2554cb",
+    "kind": "check",
+    "status": "block",
+    "at": "2026-12-27T06:15:53+00:00",
+    "ref": "cus_ember",
+    "action": {
+      "discount_percent": 20
+    },
+    "facts": {
+      "seats": 700,
+      "asked_to_cancel": true,
+      "region": "US"
+    },
+    "approved_by": [],
+    "rules": [
+      "rule_c8aa51"
+    ],
+    "definitions": {
+      "large_company": 1
+    }
+  }
+]

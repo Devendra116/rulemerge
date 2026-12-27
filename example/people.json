@@ -1,0 +1,20 @@
+{
+  "people": {
+    "u_101": {
+      "name": "Raj",
+      "role": "finance_lead"
+    },
+    "u_102": {
+      "name": "Priya",
+      "role": "sales_lead"
+    }
+  },
+  "owners": {
+    "discount_percent": [
+      "finance_lead"
+    ],
+    "large_company": [
+      "sales_lead"
+    ]
+  }
+}
