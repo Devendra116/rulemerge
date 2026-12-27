@@ -1,8 +1,11 @@
 """python -m pytest    The first test compares Z3 with trying every possibility by hand."""
+import ast
 import itertools
 import json
 import operator
 import random
+import re
+import shlex
 import shutil
 import sys
 from pathlib import Path
@@ -502,3 +505,42 @@ def test_the_project_has_a_license():
     text = (root / "LICENSE").read_text()
     assert text.startswith("MIT License") and "Copyright (c) 2026 " in text and "THE SOFTWARE IS PROVIDED \"AS IS\"" in text
     assert "MIT" in (root / "pyproject.toml").read_text() and "MIT" in README
+
+
+FENCE = re.compile(r"```(\w*)\n(.*?)```", re.S)
+
+
+def test_every_readme_example_runs_and_prints_what_it_says(tmp_path, monkeypatch, capsys):
+    """CLAUDE.md section 8. Each README section runs in its own folder: a copy of example/ if it says
+    'the `example/` folder', otherwise only the vocabulary and people. The AI reader is skipped: it needs a key."""
+    for n, section in enumerate(re.split(r"\n(?=## )", README)):
+        work = tmp_path / f"section{n}"; work.mkdir(); monkeypatch.chdir(work)
+        for f in (("vocabulary", "people", "rules", "decisions") if "`example/` folder" in section else ("vocabulary", "people")):
+            shutil.copy(EXAMPLE / f"{f}.json", work)
+        ns = {}
+        for lang, code in FENCE.findall(section):
+            if "llm_reader" in code or "RULEMERGE_" in code: continue
+            if lang == "python":
+                if "sales-rules.json" in code:                                   # the README says: rename the files first, then pass the new names
+                    (work / "logs").mkdir(); (work / "rules.json").rename(work / "sales-rules.json"); (work / "decisions.json").rename(work / "logs/decisions.json")
+                exec(code, ns)
+                for line in code.splitlines():                                    # `value   # "literal"` must hold
+                    m = re.match(r"^([A-Za-z_][\w.]*)\s+# (.+)$", line)
+                    if m:
+                        try: said = ast.literal_eval(m.group(2))
+                        except (ValueError, SyntaxError): continue
+                        assert eval(m.group(1), ns) == said, f"README says {line.strip()!r}"
+            elif lang == "json":
+                assert json.loads(code) == ns["result"].to_dict(), "the README JSON is not what the library returns"
+            elif lang == "bash":
+                shown = ""
+                for line in code.splitlines():
+                    words = shlex.split(line, comments=True)
+                    if not words or words[0] in ("pip", "cd"): continue
+                    if words[0] == "cp": shutil.copy(words[1], words[2])
+                    else:
+                        assert words[0] == "rulemerge", line
+                        shown += cli(monkeypatch, capsys, *words[1:])[1]
+                ns["shown"] = shown
+            elif lang == "text":
+                assert code.rstrip("\n") == ns["shown"].rstrip("\n"), "the README output is not what the command prints"
