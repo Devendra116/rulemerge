@@ -179,3 +179,10 @@ def test_reader_http_is_safe_and_forgiving(rm):
     for c in (None, "no json", '{"meanings": null}', '{"why": "", "meanings": [{"label": "a", "when": [], "then": "x"}]}'):
         assert junk(c)("x", rm, "u1")["meanings"] == []     # garbage in, a clean refusal out; never a crash
 
+
+
+def test_check_sees_other_processes_and_never_overwrites_their_rules(rm):
+    agent = RuleMerge()                                                                             # loaded before the rule exists
+    rm.add_rule("cap", "u1", then={"action": "discount", "is": "at_most", "value": 10})
+    assert agent.check({"discount": 50}, {}).status == "block"                                      # sees the new rule
+    assert [r["text"] for r in json.loads(rm.files["rules"].read_text())] == ["cap"]               # and did not erase it

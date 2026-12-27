@@ -54,6 +54,10 @@ class RuleMerge:
             # a mistyped rules file must not quietly mean "no rules, allow everything"
             for k, f in given.items():
                 if f and not self.files[k].exists(): raise FileNotFoundError(f"{k} file '{f}' not found")
+        self._reload()
+
+    def _reload(self):
+        """Read the files again, so another process's changes are seen and never overwritten with stale data."""
         self.vocabulary = self._load("vocabulary", {"facts": {}, "actions": {}, "definitions": {}})
         self.team = self._load("people", {"people": {}, "owners": {}})
         self.rules = self._load("rules", [])
@@ -63,6 +67,7 @@ class RuleMerge:
 
     def check(self, action, facts, approved_by=(), ref=None):
         """May the agent take this action, given these facts? `ref` is your own id for the case."""
+        self._reload()
         logic = self._logic()
         for word, v in (facts | action).items():
             if p := logic.bad_value(word, v): raise ValueError(p)
@@ -71,14 +76,14 @@ class RuleMerge:
         v.id = self._id("dec", ref, json.dumps(action), len(self.decisions))
         self._log(v.id, "check", v.status, ref=ref, action=action, facts=facts, approved_by=list(approved_by),
                   rules=v.rules, definitions={n: d["version"] for n, d in self.vocabulary["definitions"].items()})
-        self._save()
+        self._save("decisions")       # a check changes nothing else, so it must not rewrite the other files
         return v
 
     # ============================================================ rules
 
     def add_rule(self, text, by, when=None, then=None, id=None):
         """Add a rule. Pass `when` and `then`, or leave them out and let the reader work them out from `text`."""
-        self._person(by)
+        self._reload(); self._person(by)
         if then: meanings = [{"when": when or {"all": []}, "then": then}]
         elif self.reader:
             read = self.reader(text, self, by)
@@ -98,7 +103,7 @@ class RuleMerge:
 
     def resolve(self, id, answer, by):
         """Answer an open question about a rule or a definition. `answer` is one of its options."""
-        self._person(by)
+        self._reload(); self._person(by)
         item = self._find(id)
         if not item or "question" not in item: raise ValueError(f"nothing is open under '{id}'")
         q = item["question"]
@@ -128,33 +133,33 @@ class RuleMerge:
 
     def retire_rule(self, id, by):
         """Switch a live rule off. It stays in the file."""
-        rule = self._find(id)
+        self._reload(); rule = self._find(id)
         if not rule or self._reviewers(self._needs([rule]), [by]): raise PermissionError(f"{by} can't retire {id}")
         rule["status"] = "retired"; self._log(id, "rule", "retired", by=by); self._save()
 
     # ============================================================ people and words
 
     def add_person(self, id, name, role):
-        self.team["people"][id] = {"name": name, "role": role}; self._save()
+        self._reload(); self.team["people"][id] = {"name": name, "role": role}; self._save()
 
     def remove_person(self, id):
-        role = self._person(id)["role"]
+        self._reload(); role = self._person(id)["role"]
         if [p for p in self._holders(role)] == [id] and any(role in r for r in self.team["owners"].values()):
             raise ValueError(f"{id} is the only {role}, and that role owns words. Add someone to the role first.")
         del self.team["people"][id]; self._save()
 
     def add_fact(self, name, type, **limits):
         """type: number (min, max), yes_no, or choice (choices=[...])"""
-        self._new_word(name); self.vocabulary["facts"][name] = {"type": type, **limits}; self._save()
+        self._reload(); self._new_word(name); self.vocabulary["facts"][name] = {"type": type, **limits}; self._save()
 
     def add_action(self, name, type, owner, **limits):
         """Like a fact, but something the agent chooses. `owner` is the role that approves rules about it."""
-        self._new_word(name); self.vocabulary["actions"][name] = {"type": type, **limits}
+        self._reload(); self._new_word(name); self.vocabulary["actions"][name] = {"type": type, **limits}
         self.team["owners"][name] = [owner] if isinstance(owner, str) else owner; self._save()
 
     def define(self, name, means, by, owner=None):
         """Name a condition, or change what a name means. Rules that use the name follow it."""
-        self._person(by)
+        self._reload(); self._person(by)
         old = self.vocabulary["definitions"].get(name)
         if p := self._logic().problem(means, (name,)): return Result(name, "rejected", f"{p[0].upper()}{p[1:]}.")
         if not old:
@@ -292,7 +297,8 @@ class RuleMerge:
     def _load(self, name, empty):
         f = self.files[name]
         return json.loads(f.read_text()) if f.exists() else empty
-    def _save(self):
+    def _save(self, *only):
         for name, data in (("vocabulary", self.vocabulary), ("people", self.team), ("rules", self.rules), ("decisions", self.decisions)):
+            if only and name not in only: continue
             f = self.files[name]; tmp = f.with_name(f.name + ".tmp"); f.parent.mkdir(parents=True, exist_ok=True)
             tmp.write_text(json.dumps(data, indent=2) + "\n"); tmp.replace(f)
