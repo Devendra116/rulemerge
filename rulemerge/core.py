@@ -78,7 +78,7 @@ class RuleMerge:
         """May the agent take this action, given these facts? `ref` is your own id for the case."""
         self._reload()
         logic = self._logic()
-        if not action: raise ValueError("no action given. Say what the agent wants to do, for example {'discount_percent': 20}")
+        if not action: raise ValueError("no action given. Say what the agent wants to do, as {action_name: value}, using an action from the vocabulary")
         for word in action:        # a mix-up here would hide the very rules that apply, so it is an error and never an "allow"
             if word in logic.facts: raise ValueError(f"'{word}' is a fact, not an action. Pass it in facts")
         for word in facts:

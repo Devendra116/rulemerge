@@ -544,3 +544,11 @@ def test_every_readme_example_runs_and_prints_what_it_says(tmp_path, monkeypatch
                 ns["shown"] = shown
             elif lang == "text":
                 assert code.rstrip("\n") == ns["shown"].rstrip("\n"), "the README output is not what the command prints"
+
+
+def test_the_library_names_no_subject():
+    """CLAUDE.md section 2.7: words like discount, customer or interview belong in the demo, examples, tests and docs only."""
+    for name in ("core", "logic", "reader", "validate", "cli", "__init__"):
+        text = (Path(__file__).parent.parent / "rulemerge" / f"{name}.py").read_text().lower()
+        for word in ("discount", "customer", "interview", "hiring", "seats", "refund", "invoice", "salary", "price", "finance", "sales"):
+            assert word not in text, f"'{word}' is in rulemerge/{name}.py"
