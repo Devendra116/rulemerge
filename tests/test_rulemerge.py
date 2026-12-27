@@ -609,3 +609,49 @@ def test_every_change_and_every_rejected_proposal_is_written_to_decisions(tmp_pa
     assert r.status == "rejected" and last()["status"] == "rejected" and last()["why"] == "It's a joke." and last()["id"] == r.id
     ids = [d["id"] for d in log() if d["status"] == "rejected" and d["kind"] == "rule"]
     assert len(ids) == len(set(ids)) == 3 and all(ids)
+
+
+def test_z3_timeout_during_a_check_is_unknown(rm, monkeypatch):
+    import z3
+    big(rm)
+    class GivesUp:
+        def add(self, *parts): pass
+        def check(self): return z3.unknown
+    monkeypatch.setattr(Logic, "solver", staticmethod(lambda *parts: GivesUp()))
+    for action, facts in (({"discount": 5}, {"seats": 10, "cancel": False}), ({"discount": 50}, {"seats": 500, "cancel": True}), ({"discount": 15}, {})):
+        v = rm.check(action, facts)
+        assert v.status == "unknown" and "ran out of time" in v.message
+    assert rm.check({"discount": 5}, {"seats": 10, "cancel": False}).allowed is False
+
+
+def test_z3_timeout_during_a_change_never_takes_effect(rm, monkeypatch):
+    import z3
+    class GivesUp:
+        def add(self, *parts): pass
+        def check(self): return z3.unknown
+    monkeypatch.setattr(Logic, "solver", staticmethod(lambda *parts: GivesUp()))
+    r = rm.add_rule("cap", "u1", {"fact": "seats", "is": "at_least", "value": 200}, {"action": "discount", "is": "at_most", "value": 15})
+    assert r.status == "review" and [x["status"] for x in rm.rules] == ["open"]            # waiting, not live
+    assert rm.rules[0]["question"]["about"] == "check" and RuleMerge().rules[0]["status"] == "open"        # and what was written loads again
+
+
+def test_reaching_the_search_limit_never_takes_effect(rm, monkeypatch):
+    orig = Logic.conflicts
+    monkeypatch.setattr(Logic, "conflicts", lambda self, rules, about, facts=None, rounds=5000: orig(self, rules, about, facts, rounds=0))
+    r = rm.add_rule("cap", "u1", {"fact": "seats", "is": "at_least", "value": 200}, {"action": "discount", "is": "at_most", "value": 15})
+    assert r.status == "review" and "too many situations" in r.message and [x["status"] for x in rm.rules] == ["open"]
+
+
+def test_check_never_calls_a_model(rm, monkeypatch):
+    """CLAUDE.md section 2.5: same rules, same facts, same answer. No model, and no network, in a check."""
+    import socket, urllib.request
+    from rulemerge import reader
+    def forbidden(*a, **k): raise AssertionError("a check reached for a model or the network")
+    rm.reader = forbidden
+    monkeypatch.setattr(reader, "_post", forbidden); monkeypatch.setattr(urllib.request, "urlopen", forbidden); monkeypatch.setattr(socket.socket, "connect", forbidden)
+    big(rm)
+    seen = {rm.check({"discount": d}, f).status for d, f in ((5, {"seats": 10, "cancel": False}), (50, {"seats": 500, "cancel": True}), (5, {}), (5, {"seats": 500}))}
+    assert {"allow", "block"} <= seen
+    root = Path(__file__).parent.parent / "rulemerge"
+    for name in ("core", "logic", "validate"):                                        # and nothing it runs on can import one
+        assert not re.search(r"^\s*(from|import)\s+.*(reader|urllib|socket|http|requests|anthropic|openai)", (root / f"{name}.py").read_text(), re.M), name

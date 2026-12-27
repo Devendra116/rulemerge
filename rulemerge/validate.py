@@ -5,7 +5,7 @@ import re
 from .logic import Logic
 
 STATUSES = ("open", "live", "rejected", "retired")
-QUESTIONS = ("meaning", "approval", "conflict", "retire", "redefine")
+QUESTIONS = ("meaning", "approval", "conflict", "check", "retire", "redefine")
 TYPES = ("number", "yes_no", "choice")
 _int = lambda v: type(v) is int
 _text = lambda v: isinstance(v, str) and v != ""
