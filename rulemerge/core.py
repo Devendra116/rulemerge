@@ -11,6 +11,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import validate
 from .logic import CannotDecide, Logic
 
 
@@ -68,6 +69,7 @@ class RuleMerge:
         self.team = self._load("people", {"people": {}, "owners": {}})
         self.rules = self._load("rules", [])
         self.decisions = self._load("decisions", [])
+        validate.check(self.files, self.vocabulary, self.team, self.rules, self.decisions)
 
     # ============================================================ check: the one call an agent needs
 
@@ -304,7 +306,8 @@ class RuleMerge:
         self.decisions.append({"id": id, "kind": kind, "status": status, "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), **more})
     def _load(self, name, empty):
         f = self.files[name]
-        return json.loads(f.read_text()) if f.exists() else empty
+        try: return json.loads(f.read_text()) if f.exists() else empty
+        except json.JSONDecodeError as e: raise ValueError(f"{f}: not valid JSON ({e.msg}, line {e.lineno})") from None
     def _save(self, *only):
         for name, data in (("vocabulary", self.vocabulary), ("people", self.team), ("rules", self.rules), ("decisions", self.decisions)):
             if only and name not in only: continue

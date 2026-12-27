@@ -11,6 +11,10 @@ COMPARE = {
 }
 
 
+KEYS = {"all", "any", "not", "approval", "definition", "fact", "action", "is", "value"}
+FORMS = ("all", "any", "not", "approval", "definition", "fact", "action")
+
+
 class CannotDecide(Exception):
     """Z3 ran out of time. Never treat this as 'no conflict'."""
 
@@ -26,25 +30,30 @@ class Logic:
     # -------------------------------------------------------------- conditions
 
     def problem(self, c, seen=()):
-        """Why a condition can't be used, or None."""
+        """Why a condition can't be used, or None. Answers for any input, however malformed; it never raises."""
         if not isinstance(c, dict): return "a condition must be an object"
-        for block in ("all", "any"):
-            if block in c: return next((p for x in c[block] if (p := self.problem(x, seen))), None)
-        if "not" in c: return self.problem(c["not"], seen)
-        if "approval" in c:
-            ok = c["approval"] in self.approval and c.get("is") in ("required", "skipped")
-            return None if ok else f"unknown approval '{c['approval']}'"
-        if "definition" in c:
-            name = c["definition"]
-            if name in seen: return f"'{name}' is defined by itself"
-            d = self.definitions.get(name)
-            return self.problem(d["means"], (*seen, name)) if d else f"unknown word '{name}'"
-        word = c.get("fact") or c.get("action")
-        d = (self.facts if "fact" in c else self.actions).get(word)
+        if extra := sorted(map(str, set(c) - KEYS)): return f"unknown key '{extra[0]}'"
+        forms = [k for k in FORMS if k in c]
+        if len(forms) != 1: return "a condition must say exactly one thing: " + (" and ".join(forms) + " together is too many" if forms else "none found")
+        form = forms[0]
+        if form in ("all", "any"):
+            if not isinstance(c[form], list): return f"'{form}' needs a list"
+            return next((p for x in c[form] if (p := self.problem(x, seen))), None)
+        if form == "not": return self.problem(c["not"], seen)
+        word = c[form]
+        if not isinstance(word, str): return f"'{form}' needs a name"
+        if form == "approval":
+            return None if word in self.approval and c.get("is") in ("required", "skipped") else f"unknown approval '{word}'"
+        if form == "definition":
+            if word in seen: return f"'{word}' is defined by itself"
+            d = self.definitions.get(word)
+            return self.problem(d["means"], (*seen, word)) if d else f"unknown word '{word}'"
+        d = (self.facts if form == "fact" else self.actions).get(word)
         if d is None: return f"unknown word '{word}'"
-        if c.get("is") not in COMPARE: return f"unknown comparison '{c.get('is')}'"
+        if not isinstance(c.get("is"), str) or c["is"] not in COMPARE: return f"unknown comparison '{c.get('is')}'"
+        if "value" not in c: return f"'{word}' needs a value"
         if c["is"] not in ("equals", "one_of") and d["type"] != "number": return f"'{word}' is not a number"
-        if c["is"] == "one_of" and not isinstance(c.get("value"), list): return f"'one_of' needs a list of values for '{word}'"
+        if c["is"] == "one_of" and not (isinstance(c["value"], list) and c["value"]): return f"'one_of' needs a list of values for '{word}'"
         return next((p for v in (c["value"] if c["is"] == "one_of" else [c["value"]]) if (p := self.bad_value(word, v))), None)
 
     def bad_value(self, word, v):

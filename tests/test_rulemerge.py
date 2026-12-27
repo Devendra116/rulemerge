@@ -212,3 +212,51 @@ def test_first_check_creates_all_four_files(tmp_path, monkeypatch):
     for f in ("vocabulary", "people"): shutil.copy(EXAMPLE / f"{f}.json", ".")
     assert RuleMerge().check({"discount_percent": 5}, {"seats": 1, "asked_to_cancel": False}).status == "allow"
     assert sorted(p.name for p in tmp_path.glob("*.json")) == ["decisions.json", "people.json", "rules.json", "vocabulary.json"]
+
+
+def broken(tmp_path, monkeypatch, file, change):
+    """Copy the example files, break one of them, and return what RuleMerge() says."""
+    monkeypatch.chdir(tmp_path)
+    for f in ("vocabulary", "people", "rules", "decisions"): shutil.copy(EXAMPLE / f"{f}.json", ".")
+    data = json.loads((tmp_path / f"{file}.json").read_text()); change(data)
+    (tmp_path / f"{file}.json").write_text(json.dumps(data))
+    return RuleMerge
+
+
+def _set(path, value):
+    def go(d):
+        for k in path[:-1]: d = d[k]
+        d[path[-1]] = value
+    return go
+
+
+@pytest.mark.parametrize("file, change, words", [
+    ("rules", _set([0, "status"], "Live"), "status 'Live'"),                                           # a typo must not mean "not enforced"
+    ("rules", _set([0, "then", "action"], "moon"), "unknown word 'moon'"),
+    ("rules", _set([0, "then"], {"action": "discount_percent", "is": "equals"}), "needs a value"),
+    ("rules", _set([0, "then"], {"all": 5}), "needs a list"),
+    ("rules", lambda r: r.append(dict(r[0])), "used twice"),
+    ("rules", _set([0, "gives_way_to"], "x"), "gives_way_to"),
+    ("rules", lambda r: r.__setitem__(0, 5), "needs an id"),
+    ("vocabulary", _set(["actions", "discount_percent", "type"], "money"), "type must be"),
+    ("vocabulary", _set(["facts", "region", "choices"], []), "choices"),
+    ("vocabulary", _set(["facts", "discount_percent"], {"type": "yes_no"}), "used twice"),
+    ("people", lambda p: p["owners"].pop("discount_percent"), "has no owner"),
+    ("people", _set(["people", "u_101", "role"], ""), "needs a role"),
+    ("decisions", lambda d: d.append({"id": "x", "kind": "check"}), "missing its action"),
+])
+def test_a_wrong_file_stops_loudly_and_names_itself(tmp_path, monkeypatch, file, change, words):
+    cls = broken(tmp_path, monkeypatch, file, change)
+    with pytest.raises(ValueError) as e: cls()
+    assert f"{file}.json" in str(e.value) and words in str(e.value)
+
+
+def test_a_file_that_is_not_json_names_itself(tmp_path, monkeypatch):
+    broken(tmp_path, monkeypatch, "rules", lambda r: None); (tmp_path / "rules.json").write_text("{oops")
+    with pytest.raises(ValueError, match="rules.json: not valid JSON"): RuleMerge()
+
+
+@pytest.mark.parametrize("then", [{"action": "discount", "is": "equals"}, {"all": 5}, {"all": [], "not": {"all": []}}, {"action": "discount", "fact": "seats", "is": "equals", "value": 1},
+                                  {"action": ["x"], "is": "equals", "value": 1}, {"action": "discount", "is": ["equals"], "value": 1}, {"action": "discount", "is": "one_of", "value": 5}, {"oops": 1}, "x"])
+def test_a_malformed_condition_is_rejected_not_a_crash(rm, then):
+    assert rm.add_rule("bad", "u1", then=then).status == "rejected"
