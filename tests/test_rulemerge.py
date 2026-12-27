@@ -834,3 +834,32 @@ def test_a_wrong_key_or_address_is_not_retried(rm, monkeypatch, status):
     post, calls = _flaky(99, status)
     with pytest.raises(reader.HTTPFailure): reader.llm_reader(model="m", api_key="k", post=post)("x", rm, "u1")
     assert len(calls) == 1 and waits == []
+
+
+# ---------------------------------------------------------------- models write "yes" and "10" as text
+
+def _draft(rm, value, word="cancel", is_="equals"):
+    from rulemerge.reader import to_meanings
+    answer = {"why": "", "meanings": [{"label": "a", "when": [[{"word": word, "is": is_, "value": value}]], "then": [{"word": "discount", "is": "at_most", "value": 10}]}]}
+    return to_meanings(answer, rm.vocabulary)["meanings"][0]["when"]["value"]
+
+
+@pytest.mark.parametrize("text, value", [("yes", True), ("Yes", True), ("true", True), ("no", False), ("FALSE", False)])
+def test_the_reader_reads_yes_no_text_by_the_type_of_the_word(rm, text, value):
+    assert _draft(rm, text) is value
+
+
+def test_the_reader_reads_whole_number_text_by_the_type_of_the_word(rm):
+    assert _draft(rm, "300", "seats", "at_least") == 300 and _draft(rm, "-5", "seats", "at_least") == -5
+
+
+def test_text_that_is_not_the_type_is_left_for_the_vocabulary_to_refuse(rm):
+    assert _draft(rm, "maybe") == "maybe" and _draft(rm, "ten", "seats", "at_least") == "ten" and _draft(rm, "1.5", "seats", "at_least") == "1.5"
+
+
+def test_a_rule_the_model_writes_with_yes_goes_through(rm):
+    from rulemerge import reader
+    answer = '{"why": "", "meanings": [{"label": "a", "when": [[{"word": "cancel", "is": "equals", "value": "yes"}]], "then": [{"word": "discount", "is": "at_most", "value": 10}]}]}'
+    rm.reader = reader.llm_reader(model="m", api_key="k", post=lambda *a: {"choices": [{"message": {"content": answer}}]})
+    assert rm.add_rule("cancelers get at most 10%", "u1").status == "live"
+    assert rm.check({"discount": 11}, {"seats": 5, "cancel": True}).status == "block"

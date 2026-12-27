@@ -8,6 +8,7 @@ Ollama, vLLM...). Plain HTTP, no extra packages. The model only drafts: core.py 
 """
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -31,6 +32,8 @@ A test is {{word, is, value}}.
   definition, use the definition, not its meaning.
 - Approval: word is "approval:<role>", `is` is "required" or "skipped", value true. Only when the message speaks
   about asking or not asking someone. "No X without asking" means: when X happens, approval is required.
+Use a definition only when the message uses its name or a plain synonym. If the message gives its own number or limit,
+test that number with the fact, even when a definition is close to it.
 "Never more than 15" is at_most 15. "Set it to 20" is equals 20. "No <thing>" for a number action is equals 0.
 
 Return an empty `meanings` and a short `why` if the message is a question, joke, one-time request, or a claim that
@@ -47,6 +50,16 @@ def _schema():
                 "why": {"type": "string"}})
 
 
+def _typed(word, value, vocabulary):
+    """Models often write a yes_no value as "yes" and a number as "300". Read it by the word's type, as the command line does.
+    Anything that does not fit is left alone, and the vocabulary check refuses it."""
+    d = vocabulary["facts"].get(word) or vocabulary["actions"].get(word)
+    if d and isinstance(value, str):
+        if d["type"] == "yes_no" and value.lower() in ("yes", "true", "no", "false"): return value.lower() in ("yes", "true")
+        if d["type"] == "number" and re.fullmatch(r"-?[0-9]+", value): return int(value)
+    return value
+
+
 def to_meanings(answer, vocabulary):
     """The model's flat answer -> the condition format used in rules.json."""
     def test(t):
@@ -54,7 +67,7 @@ def to_meanings(answer, vocabulary):
         if word.startswith("approval:"): return {"approval": word[9:], "is": t["is"]}
         if word in vocabulary["definitions"]:
             return {"not": {"definition": word}} if t["is"] == "does_not_apply" else {"definition": word}
-        return {"action" if word in vocabulary["actions"] else "fact": word, "is": t["is"], "value": t["value"]}
+        return {"action" if word in vocabulary["actions"] else "fact": word, "is": t["is"], "value": _typed(word, t["value"], vocabulary)}
     def block(kind, items): return items[0] if len(items) == 1 else {kind: items}
     return {"why": answer["why"], "meanings": [
         {"label": m["label"], "when": block("any", [block("all", [test(t) for t in ts]) for ts in m["when"]]) if m["when"] else {"all": []},
