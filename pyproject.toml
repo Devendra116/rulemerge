@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 classifiers = ["License :: OSI Approved :: MIT License"]
-authors = [{ name = "Devendra116", email = "chauhandevendra116@gmail.com" }]
+authors = [{ name = "Devendra Chauhan", email = "chauhandevendra116@gmail.com" }]
 dependencies = ["z3-solver>=4.12"]
 
 [project.scripts]
