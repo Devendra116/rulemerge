@@ -77,6 +77,11 @@ class RuleMerge:
         """May the agent take this action, given these facts? `ref` is your own id for the case."""
         self._reload()
         logic = self._logic()
+        if not action: raise ValueError("no action given. Say what the agent wants to do, for example {'discount_percent': 20}")
+        for word in action:        # a mix-up here would hide the very rules that apply, so it is an error and never an "allow"
+            if word in logic.facts: raise ValueError(f"'{word}' is a fact, not an action. Pass it in facts")
+        for word in facts:
+            if word in logic.actions: raise ValueError(f"'{word}' is an action, not a fact. Pass it in action")
         for word, v in (facts | action).items():
             if p := logic.bad_value(word, v): raise ValueError(p)
         for p in approved_by: self._person(p)

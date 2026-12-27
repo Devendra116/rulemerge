@@ -260,3 +260,16 @@ def test_a_file_that_is_not_json_names_itself(tmp_path, monkeypatch):
                                   {"action": ["x"], "is": "equals", "value": 1}, {"action": "discount", "is": ["equals"], "value": 1}, {"action": "discount", "is": "one_of", "value": 5}, {"oops": 1}, "x"])
 def test_a_malformed_condition_is_rejected_not_a_crash(rm, then):
     assert rm.add_rule("bad", "u1", then=then).status == "rejected"
+
+
+@pytest.mark.parametrize("action, facts, words", [
+    ({}, {"seats": 700}, "no action given"),                                   # nothing to judge must never read as "allowed"
+    ({}, {"seats": 700, "discount": 50}, "no action given"),                   # the action put under facts by mistake
+    ({"discount": 50}, {"discount": 5}, "is an action, not a fact"),
+    ({"seats": 700}, {}, "is a fact, not an action"),
+    ({"seats": 700, "discount": 5}, {}, "is a fact, not an action"),
+])
+def test_a_mixed_up_check_is_an_error_not_an_allow(rm, action, facts, words):
+    big(rm)
+    with pytest.raises(ValueError, match=words): rm.check(action, facts)
+    assert not [d for d in rm.decisions if d["kind"] == "check"]               # and it is not logged as a decision
