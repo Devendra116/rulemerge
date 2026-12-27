@@ -583,3 +583,29 @@ def test_an_unexpected_error_in_the_command_line_exits_with_2(cli_rules, monkeyp
     monkeypatch.setattr(RuleMerge, "check", boom)
     code, out = cli(monkeypatch, capsys, "check", "go=1")
     assert code == 2 and "boom" in out and "RuntimeError" in out and "Traceback" not in out
+
+
+def test_every_change_and_every_rejected_proposal_is_written_to_decisions(tmp_path, monkeypatch):
+    """CLAUDE.md section 2.6: nothing is silent."""
+    monkeypatch.chdir(tmp_path)
+    log = lambda: json.loads((tmp_path / "decisions.json").read_text())
+    last = lambda: {k: v for k, v in log()[-1].items() if k != "at"}
+    rm = RuleMerge()
+    rm.add_person("u1", "Raj", "finance"); assert last() == {"id": "u1", "kind": "person", "status": "added", "name": "Raj", "role": "finance"}
+    rm.add_person("u2", "Priya", "sales")
+    rm.add_fact("seats", "number", min=1, max=5000); assert last() == {"id": "seats", "kind": "fact", "status": "added", "type": "number", "min": 1, "max": 5000}
+    rm.add_action("discount", "number", owner="finance", min=0, max=100)
+    assert last() == {"id": "discount", "kind": "action", "status": "added", "type": "number", "owners": ["finance"], "min": 0, "max": 100}
+    rm.remove_person("u2"); assert last() == {"id": "u2", "kind": "person", "status": "removed", "role": "sales"}
+    n = len(log())
+    r = rm.add_rule("invented", "u1", then={"action": "moon", "is": "equals", "value": 1})                       # a word that isn't in the vocabulary
+    assert r.status == "rejected" and len(log()) == n + 1 and last()["status"] == "rejected" and last()["id"] == r.id and last()["by"] == "u1" and "moon" in last()["why"]
+    r = rm.add_rule("impossible", "u1", then={"all": [{"action": "discount", "is": "equals", "value": 5}, {"action": "discount", "is": "equals", "value": 6}]})
+    assert r.status == "rejected" and last()["id"] == r.id and last()["kind"] == "rule" and last()["status"] == "rejected"      # one that can never be followed
+    r = rm.define("big", {"fact": "moon", "is": "equals", "value": 1}, "u1")
+    assert r.status == "rejected" and last()["id"] == "big" and last()["kind"] == "definition" and last()["status"] == "rejected"
+    rm.reader = lambda text, rm_, by: {"meanings": [], "why": "It's a joke."}
+    r = rm.add_rule("lol", "u1")
+    assert r.status == "rejected" and last()["status"] == "rejected" and last()["why"] == "It's a joke." and last()["id"] == r.id
+    ids = [d["id"] for d in log() if d["status"] == "rejected" and d["kind"] == "rule"]
+    assert len(ids) == len(set(ids)) == 3 and all(ids)

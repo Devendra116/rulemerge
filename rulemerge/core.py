@@ -116,12 +116,12 @@ class RuleMerge:
         if then: meanings = [{"when": when or {"all": []}, "then": then}]
         elif self.reader:
             read = self.reader(text, self, by)
-            if not read["meanings"]: return Result("", "rejected", read.get("why") or "This doesn't state a rule.")
+            if not read["meanings"]: return self._turned_down(by, text, read.get("why") or "This doesn't state a rule.", id)
             meanings = read["meanings"]
         else: raise ValueError("pass `then`, or create RuleMerge with a reader")
         for m in meanings:
             for part in ("when", "then"):
-                if p := self._logic().problem(m[part]): return Result(id or "", "rejected", f"{p[0].upper()}{p[1:]}.")
+                if p := self._logic().problem(m[part]): return self._turned_down(by, text, f"{p[0].upper()}{p[1:]}.", id)
         if id and self._find(id): raise ValueError(f"id '{id}' is already used")
         rule = {"id": id or self._id("rule", by, text), "text": text, "by": by, "status": "open", **meanings[0],
                 "gives_way_to": [], "approved_by": []}
@@ -173,24 +173,27 @@ class RuleMerge:
     # ============================================================ people and words
 
     def add_person(self, id, name, role):
-        validate.valid_name(role, "role"); self._reload(); self.team["people"][id] = {"name": name, "role": role}; self._save()
+        validate.valid_name(role, "role"); self._reload(); self.team["people"][id] = {"name": name, "role": role}
+        self._log(id, "person", "added", name=name, role=role); self._save()
 
     def remove_person(self, id):
         self._reload(); role = self._person(id)["role"]
         if [p for p in self._holders(role)] == [id] and any(role in r for r in self.team["owners"].values()):
             raise ValueError(f"{id} is the only {role}, and that role owns words. Add someone to the role first.")
-        del self.team["people"][id]; self._save()
+        del self.team["people"][id]; self._log(id, "person", "removed", role=role); self._save()
 
     def add_fact(self, name, type, **limits):
         """type: number (min, max), yes_no, or choice (choices=[...])"""
-        self._reload(); self._new_word(name); self.vocabulary["facts"][name] = {"type": type, **limits}; self._save()
+        self._reload(); self._new_word(name); self.vocabulary["facts"][name] = {"type": type, **limits}
+        self._log(name, "fact", "added", type=type, **limits); self._save()
 
     def add_action(self, name, type, owner, **limits):
         """Like a fact, but something the agent chooses. `owner` is the role that approves rules about it."""
         owners = [owner] if isinstance(owner, str) else list(owner)
         for role in owners: validate.valid_name(role, "role")
         self._reload(); self._new_word(name); self.vocabulary["actions"][name] = {"type": type, **limits}
-        self.team["owners"][name] = owners; self._save()
+        self.team["owners"][name] = owners
+        self._log(name, "action", "added", type=type, owners=owners, **limits); self._save()
 
     def define(self, name, means, by, owner=None):
         """Name a condition, or change what a name means. Rules that use the name follow it."""
@@ -198,7 +201,9 @@ class RuleMerge:
         validate.valid_name(name, "definition")
         if owner is not None: validate.valid_name(owner, "role")
         old = self.vocabulary["definitions"].get(name)
-        if p := self._logic().problem(means, (name,)): return Result(name, "rejected", f"{p[0].upper()}{p[1:]}.")
+        if p := self._logic().problem(means, (name,)):
+            self._log(name, "definition", "rejected", by=by, why=f"{p[0].upper()}{p[1:]}."); self._save()
+            return Result(name, "rejected", f"{p[0].upper()}{p[1:]}.")
         if not old:
             self._new_word(name)
             self.vocabulary["definitions"][name] = {"version": 1, "means": means}
@@ -221,7 +226,7 @@ class RuleMerge:
         if found:
             ids, example = found
             if ids == [rule["id"]]:
-                rule["status"] = "rejected"; self._save()
+                rule["status"] = "rejected"; self._log(rule["id"], "rule", "rejected", by=rule["by"], text=rule["text"], why="This rule can never be followed."); self._save()
                 return Result(rule["id"], "rejected", "This rule can never be followed.", example=example)
             seen = [d for d in self._past() if self._really(logic, everyone, rule["id"], ids, d)]
             r = self._question(rule, "conflict", "conflict", f"These {len(ids)} rules can't all be followed. Which one gives way?", ids,
@@ -235,6 +240,12 @@ class RuleMerge:
         rule["status"] = "live"; rule["approved_by"] = rule["approved_by"] or [rule["by"]]; rule.pop("status_shown", None)
         self._log(rule["id"], "rule", "live", by=rule["by"], approved_by=rule["approved_by"]); self._save()
         return Result(rule["id"], "live", "Live.", changes=self._differences(before))
+
+    def _turned_down(self, by, text, why, id=None):
+        """A proposal that was refused before it became a rule. It is logged, so nothing is silent."""
+        rule_id = id or self._id("rule", by, text)
+        self._log(rule_id, "rule", "rejected", by=by, text=text, why=why); self._save()
+        return Result(rule_id, "rejected", why)
 
     def _retire(self, rule, by):
         if rule["status"] == "live":
