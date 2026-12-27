@@ -5,6 +5,7 @@ import re
 from .logic import Logic
 
 STATUSES = ("open", "live", "rejected", "retired")
+QUESTIONS = ("meaning", "approval", "conflict", "retire", "redefine")
 TYPES = ("number", "yes_no", "choice")
 _int = lambda v: type(v) is int
 _text = lambda v: isinstance(v, str) and v != ""
@@ -33,6 +34,7 @@ def check(files, vocabulary, team, rules, decisions):
     logic = Logic(vocabulary, sorted({p["role"] for p in team["people"].values()}))
     for n, d in vocabulary["definitions"].items():
         if p := logic.problem(d["means"], (n,)): _fail(f["vocabulary"], f"definition '{n}': {p}")
+        if "proposed" in d: _proposed(f["vocabulary"], n, d["proposed"], logic)
     _rules(f["rules"], rules, logic)
     _decisions(f["decisions"], decisions)
 
@@ -88,9 +90,32 @@ def _rules(name, rules, logic):
         for part in ("when", "then"):
             if part not in r: _fail(name, f"rule '{i}' has no '{part}'")
             if p := logic.problem(r[part]): _fail(name, f"rule '{i}' ({part}): {p}")
+        if not _text(r.get("text")): _fail(name, f"rule '{i}' needs its 'text'")
+        if not _text(r.get("by")): _fail(name, f"rule '{i}' needs 'by', the id of who proposed it")
         g = r.get("gives_way_to")
         if not (isinstance(g, list) and all(isinstance(x, list) and all(isinstance(y, str) for y in x) for x in g)): _fail(name, f"rule '{i}': gives_way_to must be a list of lists of rule ids")
-        if not isinstance(r.get("approved_by"), list): _fail(name, f"rule '{i}': approved_by must be a list")
+        if not (isinstance(r.get("approved_by"), list) and all(isinstance(x, str) for x in r["approved_by"])): _fail(name, f"rule '{i}': approved_by must be a list of people ids")
+        if "question" in r: _question(name, f"rule '{i}'", r["question"])
+        if "meanings" in r:
+            if not isinstance(r["meanings"], list): _fail(name, f"rule '{i}': meanings must be a list")
+            for m in r["meanings"]:
+                for part in ("when", "then"):
+                    if not isinstance(m, dict) or part not in m: _fail(name, f"rule '{i}': every entry in 'meanings' needs '{part}'")
+                    if p := logic.problem(m[part]): _fail(name, f"rule '{i}' (meanings, {part}): {p}")
+
+
+def _question(name, where, q):
+    ok = (isinstance(q, dict) and q.get("about") in QUESTIONS and isinstance(q.get("votes"), dict) and isinstance(q.get("needs"), list)
+          and all(isinstance(q.get(k), list) and all(isinstance(x, str) for x in q[k]) for k in ("ask", "options")))
+    if not ok: _fail(name, f"{where}: its open 'question' is malformed. It needs 'about' ({', '.join(QUESTIONS)}), 'ask', 'options', 'votes' and 'needs'")
+
+
+def _proposed(name, word, p, logic):
+    where = f"definition '{word}' (proposed change)"
+    if not (isinstance(p, dict) and _text(p.get("id")) and _text(p.get("by")) and isinstance(p.get("means"), dict) and isinstance(p.get("approved_by"), list)):
+        _fail(name, f"{where}: 'proposed' needs 'id', 'by', 'means' and 'approved_by'")
+    if problem := logic.problem(p["means"], (word,)): _fail(name, f"{where}: {problem}")
+    if "question" in p: _question(name, where, p["question"])
 
 
 def _decisions(name, log):

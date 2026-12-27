@@ -63,7 +63,7 @@ def main():
     except Exception as e:
         if isinstance(e, ConnectionError) and o.cmd == "add-rule":
             print(f"refused   The AI reader isn't available ({e}). Check RULEMERGE_BASE_URL, RULEMERGE_API_KEY and RULEMERGE_MODEL, or pass --when and --then."); return 2
-        raise
+        print(f"error     {type(e).__name__}: {e}"); return 2         # exit code 2 means refused or an error
     if o.json: print(json.dumps(out.to_dict(), indent=2))
     else:
         from .demo import show

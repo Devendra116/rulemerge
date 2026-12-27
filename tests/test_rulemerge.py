@@ -552,3 +552,34 @@ def test_the_library_names_no_subject():
         text = (Path(__file__).parent.parent / "rulemerge" / f"{name}.py").read_text().lower()
         for word in ("discount", "customer", "interview", "hiring", "seats", "refund", "invoice", "salary", "price", "finance", "sales"):
             assert word not in text, f"'{word}' is in rulemerge/{name}.py"
+
+
+QUESTION = {"about": "approval", "ask": ["u_101"], "options": ["approve", "reject"], "votes": {}, "needs": []}
+
+
+@pytest.mark.parametrize("file, change, words", [
+    ("rules", lambda r: r[0].pop("text"), "'text'"),
+    ("rules", lambda r: r[0].pop("by"), "'by'"),
+    ("rules", lambda r: r[0].update(by=5), "'by'"),
+    ("rules", lambda r: r[0].update(approved_by=[5]), "approved_by"),
+    ("rules", lambda r: r[0].update(question="x"), "question"),
+    ("rules", lambda r: r[0].update(question={**QUESTION, "about": "moon"}), "question"),
+    ("rules", lambda r: r[0].update(question={k: v for k, v in QUESTION.items() if k != "options"}), "question"),
+    ("rules", lambda r: r[0].update(meanings="x"), "meanings"),
+    ("rules", lambda r: r[0].update(meanings=[{"label": "a"}]), "meanings"),
+    ("vocabulary", lambda v: v["definitions"]["large_company"].update(proposed="x"), "proposed"),
+    ("vocabulary", lambda v: v["definitions"]["large_company"].update(proposed={"id": "large_company"}), "proposed"),
+])
+def test_a_rule_with_missing_or_wrong_fields_is_a_clear_error(tmp_path, monkeypatch, capsys, file, change, words):
+    broken(tmp_path, monkeypatch, file, change)
+    with pytest.raises(ValueError) as e: RuleMerge()
+    assert f"{file}.json" in str(e.value) and words in str(e.value)
+    code, out = cli(monkeypatch, capsys, "list")                       # and the command line says so plainly
+    assert code == 2 and "refused" in out and "Traceback" not in out and words in out
+
+
+def test_an_unexpected_error_in_the_command_line_exits_with_2(cli_rules, monkeypatch, capsys):
+    def boom(self, *a, **k): raise RuntimeError("boom")
+    monkeypatch.setattr(RuleMerge, "check", boom)
+    code, out = cli(monkeypatch, capsys, "check", "go=1")
+    assert code == 2 and "boom" in out and "RuntimeError" in out and "Traceback" not in out
