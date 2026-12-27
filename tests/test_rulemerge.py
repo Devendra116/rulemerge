@@ -440,3 +440,50 @@ def test_cli_reads_each_value_by_its_type_in_the_vocabulary(cli_setup, monkeypat
 def test_cli_refuses_values_that_do_not_fit_their_type(cli_setup, monkeypatch, capsys, args, words):
     code, out = cli(monkeypatch, capsys, "check", "go=yes", *args)
     assert code == 2 and "refused" in out and words in out
+
+
+@pytest.fixture
+def cli_rules(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    for args in (("add-person", "p", "Pat", "boss"), ("add-fact", "seats", "number", "--min", "0", "--max", "1000"), ("add-action", "go", "number", "--owner", "boss", "--min", "0", "--max", "100")):
+        assert cli(monkeypatch, capsys, *args)[0] == 0
+    return tmp_path
+
+
+BIG = '{"fact":"seats","is":"at_least","value":200}'
+
+
+def test_cli_define_makes_and_names_a_condition(cli_rules, monkeypatch, capsys):
+    code, out = cli(monkeypatch, capsys, "define", "large", "--means", BIG, "--by", "p")
+    assert code == 0 and "LIVE" in out
+    assert json.loads((cli_rules / "vocabulary.json").read_text())["definitions"]["large"]["version"] == 1
+    assert json.loads((cli_rules / "people.json").read_text())["owners"]["large"] == ["boss"]
+    code, out = cli(monkeypatch, capsys, "define", "other", "--means", BIG, "--by", "p", "--owner", "boss")
+    assert code == 0
+    code, out = cli(monkeypatch, capsys, "define", "bad", "--means", '{"fact":"moon","is":"equals","value":1}', "--by", "p")
+    assert code == 1 and "REJECTED" in out and "moon" in out
+
+
+def test_cli_retire_rule_switches_a_rule_off(cli_rules, monkeypatch, capsys):
+    cli(monkeypatch, capsys, "add-rule", "cap", "--by", "p", "--then", '{"action":"go","is":"at_most","value":5}')
+    rule = json.loads((cli_rules / "rules.json").read_text())[0]["id"]
+    assert cli(monkeypatch, capsys, "check", "go=50")[0] == 1
+    code, out = cli(monkeypatch, capsys, "retire-rule", rule, "--by", "p")
+    assert code == 0 and "RETIRED" in out                                       # a successful retirement is a success
+    assert cli(monkeypatch, capsys, "check", "go=50")[0] == 0
+    assert json.loads((cli_rules / "rules.json").read_text())[0]["status"] == "retired"
+    code, out = cli(monkeypatch, capsys, "retire-rule", rule, "--by", "nobody")
+    assert code == 2 and "refused" in out
+
+
+def test_cli_remove_person(cli_rules, monkeypatch, capsys):
+    cli(monkeypatch, capsys, "add-person", "q", "Quinn", "guest")
+    code, out = cli(monkeypatch, capsys, "remove-person", "q")
+    assert code == 0 and "removed" in out and "q" not in json.loads((cli_rules / "people.json").read_text())["people"]
+    code, out = cli(monkeypatch, capsys, "remove-person", "p")                  # the only boss, and boss owns 'go'
+    assert code == 2 and "refused" in out
+
+
+def test_cli_json_prints_what_the_library_returns(cli_rules, monkeypatch, capsys):
+    code, out = cli(monkeypatch, capsys, "--json", "define", "large", "--means", BIG, "--by", "p")
+    assert code == 0 and json.loads(out)["status"] == "live" and json.loads(out)["id"] == "large"

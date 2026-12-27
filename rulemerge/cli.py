@@ -26,6 +26,10 @@ def main():
     r = s.add_parser("add-rule"); r.add_argument("text"); r.add_argument("--by", required=True); r.add_argument("--id")
     r.add_argument("--when", type=json.loads, help="JSON condition"); r.add_argument("--then", type=json.loads, help="JSON condition")
     r = s.add_parser("resolve"); r.add_argument("id"); r.add_argument("answer"); r.add_argument("--by", required=True)
+    r = s.add_parser("define", help="name a condition, or change what a name means"); r.add_argument("name"); r.add_argument("--by", required=True)
+    r.add_argument("--means", type=json.loads, required=True, help="JSON condition"); r.add_argument("--owner", help="role that owns the name (default: the role of --by)")
+    r = s.add_parser("retire-rule", help="switch a rule off"); r.add_argument("id"); r.add_argument("--by", required=True)
+    r = s.add_parser("remove-person"); r.add_argument("id")
     a = s.add_parser("add-person"); a.add_argument("id"); a.add_argument("name"); a.add_argument("role")
     for kind in ("fact", "action"):
         a = s.add_parser(f"add-{kind}"); a.add_argument("name"); a.add_argument("type", choices=["number", "yes_no", "choice"])
@@ -46,11 +50,14 @@ def main():
         if o.cmd == "list":
             for x in rm.rules: print(f"{x['status']:<9} {x['id']}  {x['by']}  {x['text']}")
             return 0
+        if o.cmd == "remove-person": rm.remove_person(o.id); print(f"removed   {o.id}"); return 0
         if o.cmd == "add-person": rm.add_person(o.id, o.name, o.role); print(f"added     {o.id}"); return 0
         if o.cmd == "add-fact": rm.add_fact(o.name, o.type, **limits); print(f"added     {o.name}"); return 0
         if o.cmd == "add-action": rm.add_action(o.name, o.type, o.owner, **limits); print(f"added     {o.name}"); return 0
         if o.cmd == "check": out = rm.check(pairs(rm, o.action), pairs(rm, o.facts), o.approved_by, o.ref)
         elif o.cmd == "add-rule": out = rm.add_rule(o.text, o.by, o.when, o.then, o.id)
+        elif o.cmd == "define": out = rm.define(o.name, o.means, o.by, o.owner)
+        elif o.cmd == "retire-rule": out = rm.retire_rule(o.id, o.by)
         else: out = rm.resolve(o.id, o.answer, o.by)
     except (PermissionError, ValueError, FileNotFoundError) as e: print(f"refused   {e}"); return 2
     except Exception as e:
@@ -61,7 +68,7 @@ def main():
     else:
         from .demo import show
         show(out)
-    return 0 if out.status in ("live", "allow") else 1
+    return 0 if out.status in ("live", "allow", "retired") else 1
 
 
 if __name__ == "__main__": sys.exit(main())
