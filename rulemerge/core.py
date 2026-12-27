@@ -246,7 +246,7 @@ class RuleMerge:
             if ids == [rule["id"]]:
                 rule["status"] = "rejected"; self._log(rule["id"], "rule", "rejected", by=rule["by"], text=rule["text"], why="This rule can never be followed."); self._save()
                 return Result(rule["id"], "rejected", "This rule can never be followed.", example=example)
-            seen = [d for d in self._past() if self._really(logic, everyone, rule["id"], ids, d)]
+            seen = self._seen(logic, everyone, rule["id"], ids)
             r = self._question(rule, "conflict", "conflict", f"These {len(ids)} rules can't all be followed. Which one gives way?", ids,
                                needs=self._needs([r for r in everyone if r["id"] in ids]), rules=ids)
             r.rules, r.example, r.seen_in = ids, example, [d["ref"] or d["id"] for d in seen]
@@ -254,7 +254,7 @@ class RuleMerge:
         needs = self._needs([rule])
         if self._reviewers(needs, [rule["by"], *rule["approved_by"]]):
             return self._question(rule, "approval", "review", "Fits every live rule. Needs an owner's approval.", ["approve"], needs=needs, votes={rule["by"]: "approve"})
-        before = self._replay()
+        before = self._replay(checks=self._touching([rule]))
         rule["status"] = "live"; rule["approved_by"] = rule["approved_by"] or [rule["by"]]; rule.pop("status_shown", None)
         self._log(rule["id"], "rule", "live", by=rule["by"], approved_by=rule["approved_by"]); self._save()
         return Result(rule["id"], "live", "Live.", changes=self._differences(before))
@@ -278,7 +278,7 @@ class RuleMerge:
                                         "Which one gives way? Or reject, to keep it live.", ids, needs=self._needs([r for r in rest if r["id"] in ids]), rules=ids)
                 answer.rules, answer.example = ids, example
                 return answer
-        before = self._replay()
+        before = self._replay(checks=self._touching([rule, *[r for r in self._live() if any(rule["id"] in g for g in r["gives_way_to"])]]))
         rule["status"] = "retired"; rule.pop("question", None); rule.pop("status_shown", None)
         self._log(rule["id"], "rule", "retired", by=by); self._save()
         return Result(rule["id"], "retired", "Retired.", changes=self._differences(before))
@@ -286,8 +286,8 @@ class RuleMerge:
     def _advance_definition(self, name):
         d = self.vocabulary["definitions"][name]; new, logic = d["proposed"], self._logic()
         hit = [r for r in self._live() if name in logic.mentions(r["when"]) | logic.mentions(r["then"])]
-        needs, before = [self.team["owners"][name], *self._needs(hit)], self._replay()
         trial = {**self.vocabulary, "definitions": {**self.vocabulary["definitions"], name: {"means": new["means"]}}}
+        needs, before = [self.team["owners"][name], *self._needs(hit)], self._replay(checks=self._touching(hit, None, trial))
         changes = self._differences(before, trial)
         if self._reviewers(needs, [new["by"], *new["approved_by"]]):
             r = self._question(new, "approval", "review", f"Changes what '{name}' means in {len(hit)} live rule(s).", ["approve"], needs=needs, votes={new["by"]: "approve"})
@@ -343,15 +343,32 @@ class RuleMerge:
         """Past checks, one per case and action, newest wins."""
         return list({(d["ref"], json.dumps(d["action"]), json.dumps(d["facts"])): d for d in self.decisions if d["kind"] == "check"}.values())
 
-    def _really(self, logic, rules, about, ids, d):
+    def _seen(self, logic, rules, about, ids):
+        """Past checks where this clash really came up: every fact its rules look at was given, and no action fit."""
         used = set().union(*[logic.mentions(r["when"]) for r in rules if r["id"] in ids]) & set(logic.facts)
-        return used <= set(d["facts"]) and any(set(g) == set(ids) for g, _ in logic.conflicts(rules, about, d["facts"]))
+        group = [r for r in rules if r["id"] in ids]
+        def came_up(d):
+            # a rule that cannot apply to these facts is never part of a smallest clash, so the search can be skipped
+            if not used <= set(d["facts"]) or any(self._never(logic, r["when"], d["facts"]) for r in group): return False
+            return any(set(g) == set(ids) for g, _ in logic.conflicts(rules, about, d["facts"]))
+        return [d for d in self._past() if came_up(d)]
 
-    def _replay(self, vocabulary=None):
-        return {d["id"]: (d, self._verdict(d["action"], d["facts"], d["approved_by"], vocabulary).status) for d in self._past()}
+    @staticmethod
+    def _never(logic, when, facts):
+        try: return logic.cannot_hold(when, facts)
+        except CannotDecide: return False
+
+    def _touching(self, rules, *vocabularies):
+        """The past checks a change to these rules could answer differently. A check is left out only when the `when` of
+        every one of the rules certainly cannot hold for its facts, in every vocabulary given. If unsure, it stays in."""
+        logics = [self._logic(v) for v in (vocabularies or (None,))]
+        return [d for d in self._past() if any(not self._never(lg, r["when"], d["facts"]) for r in rules for lg in logics)]
+
+    def _replay(self, vocabulary=None, checks=None):
+        return {d["id"]: (d, self._verdict(d["action"], d["facts"], d["approved_by"], vocabulary).status) for d in (self._past() if checks is None else checks)}
 
     def _differences(self, before, vocabulary=None):
-        after = self._replay(vocabulary)
+        after = self._replay(vocabulary, [d for d, _ in before.values()])
         return [{"case": d["ref"] or i, "action": d["action"], "was": was, "now": after[i][1]} for i, (d, was) in before.items() if after[i][1] != was]
 
     def _needs(self, rules):

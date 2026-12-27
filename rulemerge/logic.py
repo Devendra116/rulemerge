@@ -148,6 +148,11 @@ class Logic:
         if not self.ask(self.solver(free, Not(rule))): return "kept"
         return "unknown" if self.ask(self.solver(free, rule)) else "broken"
 
+    def cannot_hold(self, c, facts):
+        """True only when `c` is false for these facts whatever the action and approvals are. A fact not given could be anything."""
+        free = self.limits({w: d for w, d in self.facts.items() if w not in facts})
+        return not self.ask(self.solver(free, self.limits(self.actions), substitute(self.z3(c), *self.fill(facts))))
+
     def holds(self, c, facts):
         return not self.ask(self.solver(self.limits(self.facts), Not(substitute(self.z3(c), *self.fill(facts)))))
 

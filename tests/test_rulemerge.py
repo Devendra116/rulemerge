@@ -3,6 +3,7 @@ import ast
 import itertools
 import json
 import operator
+import os
 import random
 import re
 import shlex
@@ -677,3 +678,120 @@ def test_remove_person_refuses_the_last_holder_of_a_role_a_rule_needs(rm):
 
 def test_remove_person_names_the_actions_that_need_the_role(rm):
     with pytest.raises(ValueError, match="discount"): rm.remove_person("u1")
+
+
+# ---------------------------------------------------------------- a change replays only the past checks it can touch
+
+WORLDS = int(os.environ.get("WORLDS", 60))          # random setups per comparison. The default keeps pytest quick; WORLDS=600 searches harder
+
+
+def _cond(rnd, depth=0):
+    kind = rnd.choice(["p", "q", "z", "big", "all", "any", "not"] if depth < 2 else ["p", "q", "z", "big"])
+    if kind in ("p", "q"): return {"fact": kind, "is": rnd.choice(["at_least", "at_most", "equals", "more_than", "less_than"]), "value": rnd.randint(0, 10)}
+    if kind == "z": return {"fact": "z", "is": "equals", "value": rnd.random() < 0.5}
+    if kind == "big": return {"definition": "big"}
+    if kind == "not": return {"not": _cond(rnd, depth + 1)}
+    return {kind: [_cond(rnd, depth + 1) for _ in range(rnd.randint(1, 2))]}
+
+
+def _then(rnd):
+    if rnd.random() < 0.15: return {"approval": rnd.choice(["boss", "other"]), "is": rnd.choice(["required", "skipped"])}
+    return {"action": "x", "is": rnd.choice(["at_most", "at_least", "equals"]), "value": rnd.randint(0, 20)}
+
+
+def _world(seed):
+    """A small random setup in the current folder. Returns (rm, the change to try on it)."""
+    rnd = random.Random(seed); rm = RuleMerge()
+    rm.add_person("b", "Bea", "boss"); rm.add_person("o", "Olu", "other")
+    rm.add_fact("p", "number", min=0, max=10); rm.add_fact("q", "number", min=0, max=10); rm.add_fact("z", "yes_no")
+    rm.add_action("x", "number", owner="boss", min=0, max=20)
+    rm.define("big", {"fact": "p", "is": "at_least", "value": rnd.randint(2, 8)}, "b", owner="boss")
+    for _ in range(rnd.randint(2, 4)):
+        r = rm.add_rule("rule", "b", _cond(rnd) if rnd.random() < 0.8 else None, _then(rnd))
+        while r.status in ("conflict", "review") and r.ask: r = rm.resolve(r.id, r.options[rnd.randrange(len(r.options))], r.ask[0])
+    for n in range(rnd.randint(4, 12)):
+        facts = {w: v for w, v in (("p", rnd.randint(0, 10)), ("q", rnd.randint(0, 10)), ("z", rnd.random() < 0.5)) if rnd.random() < 0.7}
+        rm.check({"x": rnd.randint(0, 20)}, facts, approved_by=rnd.choice([[], ["b"], ["o"]]), ref=f"case{n}")
+    live = [r["id"] for r in rm.rules if r["status"] == "live"]
+    kind = rnd.choice(["add_rule", "add_rule", "retire", "retire", "define", "resolve"])
+    if kind == "retire" and live: pick = rnd.choice(live); return rm, lambda rm: rm.retire_rule(pick, "b")        # chosen once, so both runs do the same
+    if kind == "define":
+        means = {"fact": rnd.choice(["p", "q"]), "is": "at_least", "value": rnd.randint(0, 10)}
+        return rm, lambda rm: rm.define("big", means, "b")
+    if kind == "resolve":
+        for _ in range(8):                                   # keep proposing until one waits for an answer
+            r = rm.add_rule("another", "o" if rnd.random() < 0.5 else "b", _cond(rnd), _then(rnd))
+            if r.status in ("conflict", "review") and r.ask: return rm, lambda rm: rm.resolve(r.id, r.options[0], r.ask[0])
+    when, then, by = _cond(rnd), _then(rnd), rnd.choice(["b", "b", "o"])
+    return rm, lambda rm: rm.add_rule("new", by, when, then)
+
+
+def _state():
+    files = {f: json.loads(Path(f).read_text()) for f in ("vocabulary.json", "people.json", "rules.json", "decisions.json")}
+    for d in files["decisions.json"]: d.pop("at", None)
+    return files
+
+
+def test_replaying_only_what_a_change_touches_gives_the_same_answer_as_replaying_everything(tmp_path, monkeypatch):
+    """Run the same change twice on copies of the same random setup: once skipping what it cannot touch, once skipping nothing.
+    Z3 may pick a different example, or a different smallest clash, on every run (even of the same code), so for a clash only the
+    status is compared here. The clash search is compared on its own in the next test."""
+    changed = 0
+    for seed in range(WORLDS):
+        home = tmp_path / f"s{seed}"; home.mkdir(); monkeypatch.chdir(home)
+        rm, change = _world(seed)
+        shutil.copytree(home, tmp_path / f"full{seed}")
+        out = {}
+        for mode, folder in (("fast", home), ("full", tmp_path / f"full{seed}")):
+            monkeypatch.chdir(folder)
+            with monkeypatch.context() as m:
+                if mode == "full": m.setattr(Logic, "cannot_hold", lambda self, c, facts: False)      # nothing is ever left out
+                try: result = change(RuleMerge()).to_dict()
+                except PermissionError as e: result = {"status": "refused", "message": str(e), "changes": []}      # a rule only another role may retire
+                out[mode] = (result, _state())
+        (fast, fast_state), (full, full_state) = out["fast"], out["full"]
+        if full["status"] == "conflict": assert fast["status"] == "conflict", f"seed {seed}"
+        else: assert out["fast"] == out["full"], f"seed {seed}"
+        changed += bool(fast["changes"])
+    assert changed > 5, changed                                       # the comparison must have had something to compare
+
+
+def test_the_clash_search_over_past_checks_is_the_same_when_it_skips_what_cannot_apply(tmp_path, monkeypatch):
+    compared = found = 0
+    for seed in range(WORLDS):
+        home = tmp_path / f"c{seed}"; home.mkdir(); monkeypatch.chdir(home)
+        rnd = random.Random(seed); rm, _ = _world(seed)
+        r = rm.add_rule("another", "b", _cond(rnd), _then(rnd))
+        if r.status != "conflict": continue
+        rm = RuleMerge(); rule = rm._find(r.id); everyone = rm._live() + [rule]
+        fast = rm._seen(rm._logic(), everyone, r.id, r.rules)
+        with monkeypatch.context() as m:
+            m.setattr(Logic, "cannot_hold", lambda self, c, facts: False)
+            full = rm._seen(rm._logic(), everyone, r.id, r.rules)
+        assert [d["id"] for d in fast] == [d["id"] for d in full], f"seed {seed}"
+        compared += 1; found += bool(full)
+    assert compared > 20 and found > 3, (compared, found)
+
+
+def test_a_change_replays_only_the_past_checks_its_rule_can_apply_to(rm, monkeypatch):
+    for n in range(10): rm.check({"discount": 5}, {"seats": n * 100 + 10, "cancel": False}, ref=f"c{n}")      # seats 10, 110, ..., 910
+    rm.check({"discount": 5}, {"cancel": True}, ref="no seats given")                                          # a fact is missing
+    calls = []; real = RuleMerge._verdict
+    monkeypatch.setattr(RuleMerge, "_verdict", lambda self, *a, **k: calls.append(1) or real(self, *a, **k))
+    r = rm.add_rule("max 9 for huge", "u1", {"fact": "seats", "is": "at_least", "value": 800}, {"action": "discount", "is": "at_most", "value": 9})
+    assert r.status == "live" and r.changes == []
+    assert len(calls) == 2 * 3       # seats 810 and 910 can match, and so can the check with no seats: each replayed before and after
+    calls.clear()
+    rm.add_rule("max 20 for all", "u1", None, {"action": "discount", "is": "at_most", "value": 20})
+    assert len(calls) == 2 * 11      # a rule for everyone touches every check
+
+
+def test_a_check_the_solver_cannot_place_is_replayed_not_skipped(rm, monkeypatch):
+    from rulemerge.logic import CannotDecide
+    for n in range(4): rm.check({"discount": 5}, {"seats": n * 100 + 10, "cancel": False}, ref=f"c{n}")
+    def give_up(self, c, facts): raise CannotDecide("Z3 ran out of time")
+    monkeypatch.setattr(Logic, "cannot_hold", give_up)
+    calls = []; real = RuleMerge._verdict
+    monkeypatch.setattr(RuleMerge, "_verdict", lambda self, *a, **k: calls.append(1) or real(self, *a, **k))
+    rm.add_rule("max 9 for huge", "u1", {"fact": "seats", "is": "at_least", "value": 800}, {"action": "discount", "is": "at_most", "value": 9})
+    assert len(calls) == 2 * 4
