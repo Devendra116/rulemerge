@@ -54,10 +54,16 @@ class RuleMerge:
             # a mistyped rules file must not quietly mean "no rules, allow everything"
             for k, f in given.items():
                 if f and not self.files[k].exists(): raise FileNotFoundError(f"{k} file '{f}' not found")
+        self._had_rules = False
         self._reload()
 
     def _reload(self):
         """Read the files again, so another process's changes are seen and never overwritten with stale data."""
+        rules = self.files["rules"]
+        if not rules.exists() and (self._had_rules or self.files["decisions"].exists()):
+            # rules that vanished must never quietly mean "no rules, allow everything"
+            raise FileNotFoundError(f"rules file '{rules}' is missing, but this setup has been used before. Restore it, or delete {self.files['decisions']} to start over")
+        self._had_rules = rules.exists()
         self.vocabulary = self._load("vocabulary", {"facts": {}, "actions": {}, "definitions": {}})
         self.team = self._load("people", {"people": {}, "owners": {}})
         self.rules = self._load("rules", [])
@@ -76,7 +82,9 @@ class RuleMerge:
         v.id = self._id("dec", ref, json.dumps(action), len(self.decisions))
         self._log(v.id, "check", v.status, ref=ref, action=action, facts=facts, approved_by=list(approved_by),
                   rules=v.rules, definitions={n: d["version"] for n, d in self.vocabulary["definitions"].items()})
-        self._save("decisions")       # a check changes nothing else, so it must not rewrite the other files
+        # a check changes only the log, so it must not rewrite the other files. The first use creates all four,
+        # which is how a missing rules file can be told apart from a setup that has no rules yet.
+        self._save(*(() if any(not f.exists() for f in self.files.values()) else ("decisions",)))
         return v
 
     # ============================================================ rules

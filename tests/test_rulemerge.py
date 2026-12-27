@@ -3,6 +3,8 @@ import itertools
 import json
 import operator
 import random
+import shutil
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -59,6 +61,9 @@ def test_conflicts_match_brute_force():
         assert bool(got) == any(stuck(list(by_id), f) for f in facts)
         checked += 1; clashes += bool(got)
     assert clashes >= 20                    # enough real clashes for the test to mean something
+
+
+EXAMPLE = Path(__file__).parent.parent / "example"
 
 
 @pytest.fixture
@@ -186,3 +191,24 @@ def test_check_sees_other_processes_and_never_overwrites_their_rules(rm):
     rm.add_rule("cap", "u1", then={"action": "discount", "is": "at_most", "value": 10})
     assert agent.check({"discount": 50}, {}).status == "block"                                      # sees the new rule
     assert [r["text"] for r in json.loads(rm.files["rules"].read_text())] == ["cap"]               # and did not erase it
+
+
+def test_a_missing_rules_file_is_never_read_as_no_rules(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for f in ("vocabulary", "people"): shutil.copy(EXAMPLE / f"{f}.json", ".")
+    rm = RuleMerge()                                           # hand-written vocabulary and people, no rules yet: fine
+    rm.add_rule("cap", "u_101", then={"action": "discount_percent", "is": "at_most", "value": 15})
+    ask = lambda r: r.check({"discount_percent": 50}, {"seats": 700, "asked_to_cancel": False}).status
+    assert ask(rm) == "block"
+    (tmp_path / "rules.json").unlink()                         # lost while the agent is running
+    with pytest.raises(FileNotFoundError, match="rules file"): ask(rm)
+    with pytest.raises(FileNotFoundError, match="rules file"): ask(RuleMerge())      # lost before a restart
+    (tmp_path / "decisions.json").unlink()
+    with pytest.raises(FileNotFoundError): ask(rm)             # even with the log gone, this process remembers
+
+
+def test_first_check_creates_all_four_files(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for f in ("vocabulary", "people"): shutil.copy(EXAMPLE / f"{f}.json", ".")
+    assert RuleMerge().check({"discount_percent": 5}, {"seats": 1, "asked_to_cancel": False}).status == "allow"
+    assert sorted(p.name for p in tmp_path.glob("*.json")) == ["decisions.json", "people.json", "rules.json", "vocabulary.json"]
