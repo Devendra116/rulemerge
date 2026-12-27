@@ -109,6 +109,7 @@ The tests compare the solver with trying every possibility by hand on 300 random
 
 - It checks things you can state exactly. "Be warm" is out of scope.
 - It trusts the ids you pass in. Take them from your own login.
+- Numbers are whole numbers only, so there are no decimals yet. Store cents or tenths instead: `1999` for $19.99, `5` for 0.5 mg.
 - No time or running totals yet: "ask Dana after two days" or "at most $5k a month" can't be written as rules. Pass a total in as a fact.
 - JSON files suit one process. Several writers at once need a database.
 

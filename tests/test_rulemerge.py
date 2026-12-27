@@ -487,3 +487,11 @@ def test_cli_remove_person(cli_rules, monkeypatch, capsys):
 def test_cli_json_prints_what_the_library_returns(cli_rules, monkeypatch, capsys):
     code, out = cli(monkeypatch, capsys, "--json", "define", "large", "--means", BIG, "--by", "p")
     assert code == 0 and json.loads(out)["status"] == "live" and json.loads(out)["id"] == "large"
+
+
+README = (Path(__file__).parent.parent / "README.md").read_text()
+
+
+def test_readme_says_numbers_are_whole():
+    """CLAUDE.md section 10: decimals are not supported yet, so the README must say so and say what to do instead."""
+    assert "whole number" in README and "cents" in README
