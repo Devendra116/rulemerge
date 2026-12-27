@@ -795,3 +795,42 @@ def test_a_check_the_solver_cannot_place_is_replayed_not_skipped(rm, monkeypatch
     monkeypatch.setattr(RuleMerge, "_verdict", lambda self, *a, **k: calls.append(1) or real(self, *a, **k))
     rm.add_rule("max 9 for huge", "u1", {"fact": "seats", "is": "at_least", "value": 800}, {"action": "discount", "is": "at_most", "value": 9})
     assert len(calls) == 2 * 4
+
+
+# ---------------------------------------------------------------- a busy provider is waited for, a wrong key is not
+
+def _flaky(failures, status):
+    """A post() that fails `failures` times with `status`, then answers with a refusal. Returns it and the list of calls."""
+    from rulemerge import reader
+    calls = []
+    def post(url, key, body):
+        calls.append(1)
+        if len(calls) <= failures: raise reader.HTTPFailure(f"{status} from {url}: busy", status)
+        return {"choices": [{"message": {"content": '{"why": "ok", "meanings": []}'}}]}
+    return post, calls
+
+
+@pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
+def test_a_busy_provider_is_retried_after_a_wait(rm, monkeypatch, status):
+    from rulemerge import reader
+    waits = []; monkeypatch.setattr(reader.time, "sleep", waits.append)
+    post, calls = _flaky(2, status)
+    assert reader.llm_reader(model="m", api_key="k", post=post)("x", rm, "u1")["why"] == "ok"
+    assert len(calls) == 3 and waits == [2, 4]
+
+
+def test_a_provider_that_stays_busy_ends_in_an_error_not_a_rule(rm, monkeypatch):
+    from rulemerge import reader
+    waits = []; monkeypatch.setattr(reader.time, "sleep", waits.append)
+    post, calls = _flaky(99, 503)
+    with pytest.raises(reader.HTTPFailure, match="503"): reader.llm_reader(model="m", api_key="k", post=post)("x", rm, "u1")
+    assert len(calls) == 4 and waits == [2, 4, 8]
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_a_wrong_key_or_address_is_not_retried(rm, monkeypatch, status):
+    from rulemerge import reader
+    waits = []; monkeypatch.setattr(reader.time, "sleep", waits.append)
+    post, calls = _flaky(99, status)
+    with pytest.raises(reader.HTTPFailure): reader.llm_reader(model="m", api_key="k", post=post)("x", rm, "u1")
+    assert len(calls) == 1 and waits == []

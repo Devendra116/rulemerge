@@ -8,6 +8,7 @@ Ollama, vLLM...). Plain HTTP, no extra packages. The model only drafts: core.py 
 """
 import json
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -104,6 +105,20 @@ def _post(url, key, body):
         raise HTTPFailure(f"cannot reach {url}: {str(e.reason).replace(key, '***')}") from None
 
 
+RETRY_AFTER = (2, 4, 8)                  # seconds to wait before each retry when the provider is busy
+BUSY = (429, 500, 502, 503, 504)         # too many requests, or the provider's own trouble. A wrong key or address (401, 403, 404) is not retried
+
+
+def _patient(post):
+    def send(url, key, body):
+        for wait in (*RETRY_AFTER, None):
+            try: return post(url, key, body)
+            except HTTPFailure as e:
+                if e.status not in BUSY or wait is None: raise
+                time.sleep(wait)
+    return send
+
+
 def _json_in(text):
     """The first JSON object in a reply, even if the model wrapped it in a code fence or prose."""
     start = text.find("{")
@@ -113,7 +128,7 @@ def _json_in(text):
 
 def llm_reader(model=None, base_url=None, api_key=None, post=None):
     """`post(url, key, body) -> dict` can be replaced for tests or custom transport."""
-    post = post or _post
+    post = _patient(post or _post)
     def read(text, rm, by):
         env = os.environ.get
         name = model or env("RULEMERGE_MODEL")
