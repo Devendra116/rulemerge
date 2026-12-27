@@ -4,6 +4,7 @@ import json
 import operator
 import random
 import shutil
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -405,3 +406,37 @@ def test_a_new_meaning_that_cannot_be_checked_is_not_adopted(rm, monkeypatch):
     r = rm.resolve("large", "approve", "u1")
     d = rm.vocabulary["definitions"]["large"]
     assert r.status == "review" and d["version"] == 1 and d["means"]["value"] == 200 and "proposed" not in d
+
+
+def cli(monkeypatch, capsys, *args):
+    monkeypatch.setattr(sys, "argv", ["rulemerge", *args])
+    from rulemerge.cli import main
+    code = main()
+    return code, capsys.readouterr().out
+
+
+@pytest.fixture
+def cli_setup(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    for args in (("add-person", "p", "Pat", "boss"), ("add-fact", "answer", "choice", "--choices", "yes", "no", "maybe"),
+                 ("add-fact", "grade", "choice", "--choices", "1", "2", "3"), ("add-fact", "seats", "number", "--min", "0", "--max", "100"),
+                 ("add-fact", "vip", "yes_no"), ("add-action", "go", "yes_no", "--owner", "boss")):
+        assert cli(monkeypatch, capsys, *args)[0] == 0
+    return tmp_path
+
+
+def test_cli_reads_each_value_by_its_type_in_the_vocabulary(cli_setup, monkeypatch, capsys):
+    """CLAUDE.md section 6: never guess from the text. A choice called 'yes' stays text, and so does '2'."""
+    code, out = cli(monkeypatch, capsys, "check", "go=yes", "--facts", "answer=yes", "grade=2", "seats=007", "vip=no", "--ref", "c1")
+    assert code == 0, out
+    last = [d for d in json.loads((cli_setup / "decisions.json").read_text()) if d["kind"] == "check"][-1]
+    assert last["action"] == {"go": True} and last["facts"] == {"answer": "yes", "grade": "2", "seats": 7, "vip": False}
+
+
+@pytest.mark.parametrize("args, words", [
+    (["--facts", "seats=5.0"], "whole number"), (["--facts", "seats=abc"], "whole number"), (["--facts", "vip=maybe"], "yes or no"),
+    (["--facts", "moon=1"], "unknown word"), (["--facts", "answer=perhaps"], "not a valid value"), (["--facts", "seats"], "name=value"),
+])
+def test_cli_refuses_values_that_do_not_fit_their_type(cli_setup, monkeypatch, capsys, args, words):
+    code, out = cli(monkeypatch, capsys, "check", "go=yes", *args)
+    assert code == 2 and "refused" in out and words in out

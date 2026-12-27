@@ -5,9 +5,14 @@ import sys
 from .core import RuleMerge
 
 
-def pairs(items):
-    read = lambda s: {"true": True, "false": False, "yes": True, "no": False}.get(s, int(s) if s.lstrip("-").isdigit() else s)
-    return {k: read(v) for k, v in (x.split("=", 1) for x in items)}
+def pairs(rm, items):
+    """name=value, each value read by the type the vocabulary gives that name."""
+    out = {}
+    for item in items:
+        word, equals, text = item.partition("=")
+        if not equals: raise ValueError(f"'{item}' should look like name=value")
+        out[word] = rm.read_value(word, text)
+    return out
 
 
 def main():
@@ -44,7 +49,7 @@ def main():
         if o.cmd == "add-person": rm.add_person(o.id, o.name, o.role); print(f"added     {o.id}"); return 0
         if o.cmd == "add-fact": rm.add_fact(o.name, o.type, **limits); print(f"added     {o.name}"); return 0
         if o.cmd == "add-action": rm.add_action(o.name, o.type, o.owner, **limits); print(f"added     {o.name}"); return 0
-        if o.cmd == "check": out = rm.check(pairs(o.action), pairs(o.facts), o.approved_by, o.ref)
+        if o.cmd == "check": out = rm.check(pairs(rm, o.action), pairs(rm, o.facts), o.approved_by, o.ref)
         elif o.cmd == "add-rule": out = rm.add_rule(o.text, o.by, o.when, o.then, o.id)
         else: out = rm.resolve(o.id, o.answer, o.by)
     except (PermissionError, ValueError, FileNotFoundError) as e: print(f"refused   {e}"); return 2

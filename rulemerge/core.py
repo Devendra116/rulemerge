@@ -7,6 +7,7 @@
 """
 import hashlib
 import json
+import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -93,6 +94,19 @@ class RuleMerge:
         # which is how a missing rules file can be told apart from a setup that has no rules yet.
         self._save(*(() if any(not f.exists() for f in self.files.values()) else ("decisions",)))
         return v
+
+    def read_value(self, word, text):
+        """Turn text typed on a command line into a value of the word's type: a whole number, yes or no, or the text itself."""
+        self._reload()
+        spec = {**self.vocabulary["facts"], **self.vocabulary["actions"]}.get(word)
+        if spec is None: raise ValueError(f"unknown word '{word}'")
+        if spec["type"] == "number":
+            if not re.fullmatch(r"-?[0-9]+", text): raise ValueError(f"'{text}' is not a whole number, and '{word}' is a number")
+            return int(text)
+        if spec["type"] == "yes_no":
+            if text.lower() not in ("yes", "true", "no", "false"): raise ValueError(f"'{text}' is not yes or no, and '{word}' is a yes/no")
+            return text.lower() in ("yes", "true")
+        return text
 
     # ============================================================ rules
 
