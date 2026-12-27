@@ -137,7 +137,7 @@ The tests compare the solver with trying every possibility by hand on 300 random
 - No time or running totals yet: "ask Dana after two days" or "at most $5k a month" can't be written as rules. Pass a total in as a fact.
 - **One process only.** The four files are plain JSON. Two writers at once can crash or lose a change, and nothing locks them. Several writers need a database.
 - **Hand-edited clashes load without a warning.** The files are checked for shape when they load, not for clashes. If you write two clashing live rules into `rules.json` yourself, it loads, and every check that touches them answers `block`. Change rules through rulemerge, not by editing the file.
-- **A large `decisions.json` slows changes down.** Adding a rule, retiring one or changing a meaning re-runs every past check twice, to show which answers changed. With 10 live rules that took 2 seconds at 100 past checks, 20 seconds at 1,000 and 129 seconds at 6,000. More live rules make it slower still (see `DESIGN.md`). `check` itself stays fast: 0.01 seconds with 10 live rules and 1 second with 1,000.
+- **A large `decisions.json` slows changes down.** Adding a rule, retiring one or changing a meaning re-runs the past checks it could touch, twice, to show which answers changed. A past check is left out only when the rule certainly cannot apply to it. A rule that matches few past checks is quick: with 100 live rules and 6,000 past checks, 9 seconds. A rule that applies to all of them is slow: with 10 live rules it took 3 seconds at 100 past checks, 29 at 1,000 and 173 at 6,000. More live rules make it slower still (see `DESIGN.md`). `check` itself stays fast: 0.01 seconds with 10 live rules and 1 second with 1,000.
 
 ## Example data
 
