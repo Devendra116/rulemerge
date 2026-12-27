@@ -301,3 +301,63 @@ def test_a_word_can_never_collide_with_an_internal_name():
     rule = {"id": "r", "when": {"action": "go", "is": "equals", "value": True}, "then": {"approval": "boss", "is": "required"}, "gives_way_to": []}
     assert logic.judge(rule, [rule], {"approval:boss": True}, {"go": True}, set()) == "broken"       # nobody approved
     assert logic.judge(rule, [rule], {"approval:boss": False}, {"go": True}, {"boss"}) == "kept"     # boss did
+
+
+def retire_setup(rm):
+    """X: large companies get at most 15. Y: cancelling gets exactly 20, and gives way to X. Z: large companies get at most 12."""
+    X = big(rm)
+    Y = rm.add_rule("cancelling: exactly 20", "u1", {"fact": "cancel", "is": "equals", "value": True}, {"action": "discount", "is": "equals", "value": 20})
+    assert Y.status == "conflict"; rm.resolve(Y.id, Y.id, "u1")
+    Z = rm.add_rule("large: at most 12", "u1", {"fact": "seats", "is": "at_least", "value": 200}, {"action": "discount", "is": "at_most", "value": 12})
+    assert Z.status == "live"
+    return X, Y, Z
+
+
+def clashes(rm):
+    live = [r for r in rm.rules if r["status"] == "live"]
+    return [ids for r in live for ids, _ in rm._logic().conflicts(live, r["id"])]
+
+
+def test_retiring_a_rule_cannot_uncover_a_clash_nobody_settled(rm):
+    X, Y, Z = retire_setup(rm)
+    large_cancelling = lambda d: rm.check({"discount": d}, {"seats": 500, "cancel": True}).status
+    assert clashes(rm) == []
+    r = rm.retire_rule(X.id, "u1")                                   # Y would wake up and clash with Z
+    assert (r.status, sorted(r.rules), r.ask) == ("conflict", sorted([Y.id, Z.id]), ["u1"])
+    assert r.example and Y.id in r.options and Z.id in r.options and "reject" in r.options
+    assert next(x for x in rm.rules if x["id"] == X.id)["status"] == "live"        # still enforced while the question is open
+    assert (large_cancelling(12), large_cancelling(20)) == ("allow", "block")
+    done = rm.resolve(X.id, Y.id, "u1")                                              # Y gives way to Z
+    assert (done.status, next(x for x in rm.rules if x["id"] == X.id)["status"]) == ("retired", "retired")
+    assert clashes(rm) == [] and (large_cancelling(12), large_cancelling(20)) == ("allow", "block")
+
+
+def test_rejecting_keeps_the_rule_live(rm):
+    X, Y, Z = retire_setup(rm)
+    rm.retire_rule(X.id, "u1")
+    r = rm.resolve(X.id, "reject", "u1")
+    x = next(x for x in rm.rules if x["id"] == X.id)
+    assert (r.status, x["status"], "question" in x) == ("live", "live", False)
+
+
+def test_retiring_a_harmless_rule_just_retires_it(rm):
+    X = big(rm)
+    r = rm.retire_rule(X.id, "u1")
+    assert (r.status, r.message) == ("retired", "Retired.")
+    assert rm.check({"discount": 50}, {"seats": 500, "cancel": False}).status == "allow"
+    assert [d["status"] for d in rm.decisions if d["id"] == X.id][-1] == "retired"          # logged, and the rule is kept in the file
+    assert [x["id"] for x in rm.rules] == [X.id]
+
+
+def test_only_an_owner_can_retire(rm):
+    X = big(rm)
+    with pytest.raises(PermissionError): rm.retire_rule(X.id, "u2")
+
+
+def test_a_clash_that_cannot_be_checked_never_retires(rm, monkeypatch):
+    from rulemerge.logic import CannotDecide, Logic
+    X, Y, Z = retire_setup(rm)
+    def too_hard(self, *a, **k): raise CannotDecide("Z3 ran out of time")
+    monkeypatch.setattr(Logic, "conflicts", too_hard)
+    r = rm.retire_rule(X.id, "u1")
+    assert r.status == "review" and next(x for x in rm.rules if x["id"] == X.id)["status"] == "live"

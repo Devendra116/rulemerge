@@ -124,6 +124,10 @@ class RuleMerge:
         q = item["question"]
         if by not in q["ask"]: raise PermissionError(f"{by} can't answer this. It needs {' or '.join(q['ask'])}.")
         if answer not in q["options"]: raise ValueError(f"choose one of: {', '.join(q['options'])}")
+        if answer == "reject" and q["about"] == "retire":
+            item.pop("question"); item.pop("status_shown", None)
+            self._log(id, "rule", "live", by=by, kept="retirement rejected"); self._save()
+            return Result(id, "live", f"Kept. {id} stays live.")
         if answer == "reject":
             if "means" in item: del self.vocabulary["definitions"][id]["proposed"]
             else: item.pop("question"); item["status"] = "rejected"
@@ -139,18 +143,18 @@ class RuleMerge:
             if waiting := self._reviewers(q["needs"], q["votes"]):
                 q["ask"] = waiting; self._save()
                 return Result(id, item["status_shown"], "Saved. One more answer is needed.", ask=waiting, options=q["options"])
-            item["approved_by"] = sorted({*item["approved_by"], *q["votes"]})
-            if q["about"] == "conflict":
+            if q["about"] != "retire": item["approved_by"] = sorted({*item["approved_by"], *q["votes"]})
+            if q["about"] in ("conflict", "retire"):
                 self._find(answer)["gives_way_to"].append([i for i in q["rules"] if i != answer])
                 self._log(id, "rule", "resolved", by=by, gives_way=answer, to=[i for i in q["rules"] if i != answer])
         item.pop("question")
-        return self._advance(item)
+        return self._retire(item, by) if q["about"] == "retire" else self._advance(item)
 
     def retire_rule(self, id, by):
-        """Switch a live rule off. It stays in the file."""
+        """Switch a rule off. It stays in the file. If that would make live rules clash, the owner settles it first."""
         self._reload(); rule = self._find(id)
         if not rule or self._reviewers(self._needs([rule]), [by]): raise PermissionError(f"{by} can't retire {id}")
-        rule["status"] = "retired"; self._log(id, "rule", "retired", by=by); self._save()
+        return self._retire(rule, by)
 
     # ============================================================ people and words
 
@@ -217,6 +221,24 @@ class RuleMerge:
         rule["status"] = "live"; rule["approved_by"] = rule["approved_by"] or [rule["by"]]; rule.pop("status_shown", None)
         self._log(rule["id"], "rule", "live", by=rule["by"], approved_by=rule["approved_by"]); self._save()
         return Result(rule["id"], "live", "Live.", changes=self._differences(before))
+
+    def _retire(self, rule, by):
+        if rule["status"] == "live":
+            logic, rest = self._logic(), [r for r in self._live() if r["id"] != rule["id"]]
+            # Rules that gave way to this one wake up when it goes. Only they can start a new clash.
+            waking = [r for r in rest if any(rule["id"] in group for group in r["gives_way_to"])]
+            try: found = next(((ids, example) for r in waking for ids, example in logic.conflicts(rest, r["id"])), None)
+            except CannotDecide as e: return Result(rule["id"], "review", f"Could not check whether retiring this is safe: {e}. Nothing changed.")
+            if found:
+                ids, example = found
+                answer = self._question(rule, "retire", "conflict", f"Retiring {rule['id']} would leave {len(ids)} live rule(s) that can't all be followed. "
+                                        "Which one gives way? Or reject, to keep it live.", ids, needs=self._needs([r for r in rest if r["id"] in ids]), rules=ids)
+                answer.rules, answer.example = ids, example
+                return answer
+        before = self._replay()
+        rule["status"] = "retired"; rule.pop("question", None); rule.pop("status_shown", None)
+        self._log(rule["id"], "rule", "retired", by=by); self._save()
+        return Result(rule["id"], "retired", "Retired.", changes=self._differences(before))
 
     def _advance_definition(self, name):
         d = self.vocabulary["definitions"][name]; new, logic = d["proposed"], self._logic()
