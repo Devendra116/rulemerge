@@ -7,6 +7,7 @@ Example: Raj (finance) says "large companies get at most 15% off". The rule is `
 Priya (sales) says "give 20% to anyone who asks to cancel". Z3, a logic solver, finds a case where no action can follow both rules
 (700 seats and asked to cancel: at most 15% and exactly 20% cannot both be true), so the second rule does not go live. The owner of `discount_percent` is asked which rule gives way.
 Later `check({"discount_percent": 20}, {"seats": 700, "asked_to_cancel": True})` answers `block` and names the rule.
+An answer to a clash is held on the waiting item (`settled`) and takes effect only when every clash is settled.
 Every answer and change is appended to `decisions.json`. No model takes part in a check.
 
 ## Why it is built this way

@@ -96,6 +96,7 @@ def _rules(name, rules, logic):
         if not (isinstance(g, list) and all(isinstance(x, list) and all(isinstance(y, str) for y in x) for x in g)): _fail(name, f"rule '{i}': gives_way_to must be a list of lists of rule ids")
         if not (isinstance(r.get("approved_by"), list) and all(isinstance(x, str) for x in r["approved_by"])): _fail(name, f"rule '{i}': approved_by must be a list of people ids")
         if "question" in r: _question(name, f"rule '{i}'", r["question"])
+        _settled(name, f"rule '{i}'", r)
         if "meanings" in r:
             if not isinstance(r["meanings"], list): _fail(name, f"rule '{i}': meanings must be a list")
             for m in r["meanings"]:
@@ -110,12 +111,20 @@ def _question(name, where, q):
     if not ok: _fail(name, f"{where}: its open 'question' is malformed. It needs 'about' ({', '.join(QUESTIONS)}), 'ask', 'options', 'votes' and 'needs'")
 
 
+def _settled(name, where, item):
+    s = item.get("settled", [])
+    if not (isinstance(s, list) and all(isinstance(x, list) and len(x) == 2 and isinstance(x[0], str) and isinstance(x[1], list)
+                                        and all(isinstance(y, str) for y in x[1]) for x in s)):
+        _fail(name, f"{where}: settled must be a list of [rule id, list of rule ids]")
+
+
 def _proposed(name, word, p, logic):
     where = f"definition '{word}' (proposed change)"
     if not (isinstance(p, dict) and _text(p.get("id")) and _text(p.get("by")) and isinstance(p.get("means"), dict) and isinstance(p.get("approved_by"), list)):
         _fail(name, f"{where}: 'proposed' needs 'id', 'by', 'means' and 'approved_by'")
     if problem := logic.problem(p["means"], (word,)): _fail(name, f"{where}: {problem}")
     if "question" in p: _question(name, where, p["question"])
+    _settled(name, where, p)
 
 
 def _decisions(name, log):

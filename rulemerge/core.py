@@ -139,12 +139,12 @@ class RuleMerge:
         if by not in q["ask"]: raise PermissionError(f"{by} can't answer this. It needs {' or '.join(q['ask'])}.")
         if answer not in q["options"]: raise ValueError(f"choose one of: {', '.join(q['options'])}")
         if answer == "reject" and q["about"] == "retire":
-            item.pop("question"); item.pop("status_shown", None)
+            item.pop("question"); item.pop("status_shown", None); item.pop("settled", None)
             self._log(id, "rule", "live", by=by, kept="retirement rejected"); self._save()
             return Result(id, "live", f"Kept. {id} stays live.")
         if answer == "reject":
             if "means" in item: del self.vocabulary["definitions"][id]["proposed"]
-            else: item.pop("question"); item["status"] = "rejected"
+            else: item.pop("question"); item.pop("settled", None); item["status"] = "rejected"
             self._log(id, "definition" if "means" in item else "rule", "rejected", by=by); self._save()
             return Result(id, "rejected", f"Rejected by {by}.")
         if q["about"] == "meaning":
@@ -159,7 +159,8 @@ class RuleMerge:
                 return Result(id, item["status_shown"], "Saved. One more answer is needed.", ask=waiting, options=q["options"])
             if q["about"] in ("approval", "conflict"): item["approved_by"] = sorted({*item["approved_by"], *q["votes"]})
             if q["about"] in ("conflict", "retire", "redefine"):
-                self._find(answer)["gives_way_to"].append([i for i in q["rules"] if i != answer])
+                # held back until every clash is settled, so a later "reject" leaves nothing behind
+                item.setdefault("settled", []).append([answer, [i for i in q["rules"] if i != answer]])
                 self._log(id, "rule", "resolved", by=by, gives_way=answer, to=[i for i in q["rules"] if i != answer])
         item.pop("question")
         return self._retire(item, by) if q["about"] == "retire" else self._advance(item)
@@ -168,6 +169,7 @@ class RuleMerge:
         """Switch a rule off. It stays in the file. If that would make live rules clash, the owner settles it first."""
         self._reload(); rule = self._find(id)
         if not rule or self._reviewers(self._needs([rule]), [by]): raise PermissionError(f"{by} can't retire {id}")
+        rule.pop("settled", None)                     # asking again starts over
         return self._retire(rule, by)
 
     # ============================================================ people and words
@@ -232,13 +234,13 @@ class RuleMerge:
         if "meanings" in rule:
             lines = "".join(f"\n  {n}. {m['label']}" for n, m in enumerate(rule["meanings"], 1))
             return self._question(rule, "meaning", "unclear", f"This can mean {len(rule['meanings'])} things:{lines}", [str(n) for n in range(1, len(rule["meanings"]) + 1)], ask=[rule["by"]])
-        everyone, logic = self._live() + [rule], self._logic()
+        everyone, logic = self._with(self._live() + [rule], rule.get("settled", [])), self._logic()
         try: found = next(logic.conflicts(everyone, rule["id"]), None)
         except CannotDecide as e: return self._question(rule, "check", "review", f"Could not be checked: {e}.", [], needs=self._needs([rule]))
         if found:
             ids, example = found
             if ids == [rule["id"]]:
-                rule["status"] = "rejected"
+                rule["status"] = "rejected"; rule.pop("settled", None)
                 refused = self._turned_down(rule["by"], rule["text"], "This rule can never be followed.", rule["id"])
                 refused.example = example
                 return refused
@@ -250,7 +252,8 @@ class RuleMerge:
         needs = self._needs([rule])
         if self._reviewers(needs, [rule["by"], *rule["approved_by"]]):
             return self._question(rule, "approval", "review", "Fits every live rule. Needs an owner's approval.", ["approve"], needs=needs, votes={rule["by"]: "approve"})
-        before = self._replay(checks=self._touching([rule]))
+        before = self._replay(checks=self._touching([rule, *self._losers(rule)]))
+        self._keep(rule)
         rule["status"] = "live"; rule["approved_by"] = rule["approved_by"] or [rule["by"]]; rule.pop("status_shown", None)
         self._log(rule["id"], "rule", "live", by=rule["by"], approved_by=rule["approved_by"]); self._save()
         return Result(rule["id"], "live", "Live.", changes=self._differences(before))
@@ -263,18 +266,22 @@ class RuleMerge:
 
     def _retire(self, rule, by):
         if rule["status"] == "live":
-            logic, rest = self._logic(), [r for r in self._live() if r["id"] != rule["id"]]
+            logic, rest = self._logic(), self._with([r for r in self._live() if r["id"] != rule["id"]], rule.get("settled", []))
             # Rules that gave way to this one wake up when it goes. Only they can start a new clash.
             waking = [r for r in rest if any(rule["id"] in group for group in r["gives_way_to"])]
             try: found = next(((ids, example) for r in waking for ids, example in logic.conflicts(rest, r["id"])), None)
-            except CannotDecide as e: return Result(rule["id"], "review", f"Could not check whether retiring this is safe: {e}. Nothing changed.")
+            except CannotDecide as e:
+                rule.pop("settled", None)
+                return Result(rule["id"], "review", f"Could not check whether retiring this is safe: {e}. Nothing changed.")
             if found:
                 ids, example = found
                 answer = self._question(rule, "retire", "conflict", f"Retiring {rule['id']} would leave {len(ids)} live rule(s) that can't all be followed. "
                                         "Which one gives way? Or reject, to keep it live.", ids, needs=self._needs([r for r in rest if r["id"] in ids]), rules=ids)
                 answer.rules, answer.example = ids, example
                 return answer
-        before = self._replay(checks=self._touching([rule, *[r for r in self._live() if any(rule["id"] in g for g in r["gives_way_to"])]]))
+        woken = [r for r in self._live() if any(rule["id"] in g for g in r["gives_way_to"])]
+        before = self._replay(checks=self._touching([rule, *woken, *self._losers(rule)]))
+        self._keep(rule)
         rule["status"] = "retired"; rule.pop("question", None); rule.pop("status_shown", None)
         self._log(rule["id"], "rule", "retired", by=by); self._save()
         return Result(rule["id"], "retired", "Retired.", changes=self._differences(before))
@@ -283,13 +290,14 @@ class RuleMerge:
         d = self.vocabulary["definitions"][name]; new, logic = d["proposed"], self._logic()
         hit = [r for r in self._live() if name in logic.mentions(r["when"]) | logic.mentions(r["then"])]
         trial = {**self.vocabulary, "definitions": {**self.vocabulary["definitions"], name: {"means": new["means"]}}}
-        needs, before = [self.team["owners"][name], *self._needs(hit)], self._replay(checks=self._touching(hit, None, trial))
-        changes = self._differences(before, trial)
+        settled = new.get("settled", [])
+        needs, before = [self.team["owners"][name], *self._needs(hit)], self._replay(checks=self._touching([*hit, *self._losers(new)], None, trial))
+        changes = self._differences(before, trial, settled)
         if self._reviewers(needs, [new["by"], *new["approved_by"]]):
             r = self._question(new, "approval", "review", f"Changes what '{name}' means in {len(hit)} live rule(s).", ["approve"], needs=needs, votes={new["by"]: "approve"})
             r.rules, r.changes = [x["id"] for x in hit], changes
             return r
-        live, hit_ids = self._live(), {h["id"] for h in hit}
+        live, hit_ids = self._with(self._live(), settled), {h["id"] for h in hit}
         # Only rules that use the name, or give way to one that does, can behave differently under the new meaning.
         affected = [r for r in live if r["id"] in hit_ids or any(hit_ids & set(group) for group in r["gives_way_to"])]
         try: found = next(((ids, example) for r in affected for ids, example in self._logic(trial).conflicts(live, r["id"])), None)
@@ -302,6 +310,7 @@ class RuleMerge:
                                    "Which one gives way? Or reject, to keep the old meaning.", ids, needs=self._needs([r for r in live if r["id"] in ids]), rules=ids)
             asked.rules, asked.example = ids, example
             return asked
+        self._keep(new)
         self.vocabulary["definitions"][name] = {"version": d["version"] + 1, "means": new["means"]}
         self._log(name, "definition", "live", by=new["by"], approved_by=new["approved_by"], version=d["version"] + 1); self._save()
         return Result(name, "live", f"Live as version {d['version'] + 1}.", changes=changes)
@@ -316,8 +325,8 @@ class RuleMerge:
 
     # ============================================================ inside
 
-    def _verdict(self, action, facts, approved_by, vocabulary=None):
-        logic, live = self._logic(vocabulary), self._live()
+    def _verdict(self, action, facts, approved_by, vocabulary=None, settled=()):
+        logic, live = self._logic(vocabulary), self._with(self._live(), settled)
         roles = {self.team["people"][p]["role"] for p in approved_by if p in self.team["people"]}
         about = [r for r in live if not (used := (logic.mentions(r["when"]) | logic.mentions(r["then"])) & set(logic.actions)) or used & set(action)]
         try:
@@ -360,12 +369,23 @@ class RuleMerge:
         logics = [self._logic(v) for v in (vocabularies or (None,))]
         return [d for d in self._past() if any(not self._never(lg, r["when"], d["facts"]) for r in rules for lg in logics)]
 
-    def _replay(self, vocabulary=None, checks=None):
-        return {d["id"]: (d, self._verdict(d["action"], d["facts"], d["approved_by"], vocabulary).status) for d in (self._past() if checks is None else checks)}
+    def _replay(self, vocabulary=None, checks=None, settled=()):
+        return {d["id"]: (d, self._verdict(d["action"], d["facts"], d["approved_by"], vocabulary, settled).status) for d in (self._past() if checks is None else checks)}
 
-    def _differences(self, before, vocabulary=None):
-        after = self._replay(vocabulary, [d for d, _ in before.values()])
+    def _differences(self, before, vocabulary=None, settled=()):
+        after = self._replay(vocabulary, [d for d, _ in before.values()], settled)
         return [{"case": d["ref"] or i, "action": d["action"], "was": was, "now": after[i][1]} for i, (d, was) in before.items() if after[i][1] != was]
+
+    @staticmethod
+    def _with(rules, settled):
+        """The rules as they would be with answers that are given but not yet in force."""
+        return [{**r, "gives_way_to": r["gives_way_to"] + [group for winner, group in settled if winner == r["id"]]} for r in rules]
+
+    def _losers(self, item): return [self._find(i) for i, _ in item.get("settled", [])]
+
+    def _keep(self, item):
+        """Every clash is settled: put the held answers into force."""
+        for winner, group in item.pop("settled", []): self._find(winner)["gives_way_to"].append(group)
 
     def _needs(self, rules):
         """The groups of roles that must agree: whoever owns each action or approval these rules touch."""

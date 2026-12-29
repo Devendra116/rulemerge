@@ -125,7 +125,7 @@ Ids are yours: use your own for people and cases. Rule ids are generated, or pas
 - **Same rules, same answer.** No model takes part in a check.
 - **Only owners decide.** A rule about discounts goes live only when whoever owns discounts approves it. Text in a message can't approve anything; approvals come from the people you pass in.
 - **Missing facts are never a yes.** You get `unknown` and the list of what's missing.
-- **Changes are checked for clashes.** A new rule, a retired rule and a new meaning for a word are each checked against the live rules. If one would leave rules that can't all be followed, the owner settles it first and the old state stays in force until then. For a new meaning, the people whose rules it touches also see which past decisions would change.
+- **Changes are checked for clashes.** A new rule, a retired rule and a new meaning for a word are each checked against the live rules. If one would leave rules that can't all be followed, the owner settles it first and the old state stays in force until then. With several clashes, no answer takes effect until all are settled, and `reject` drops the ones already given. For a new meaning, the people whose rules it touches also see which past decisions would change.
 
 The tests compare the solver with trying every possibility by hand on 300 random rule sets.
 

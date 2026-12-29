@@ -863,3 +863,80 @@ def test_a_rule_the_model_writes_with_yes_goes_through(rm):
     rm.reader = reader.llm_reader(model="m", api_key="k", post=lambda *a: {"choices": [{"message": {"content": answer}}]})
     assert rm.add_rule("cancelers get at most 10%", "u1").status == "live"
     assert rm.check({"discount": 11}, {"seats": 5, "cancel": True}).status == "block"
+
+
+# ---------------------------------------------------------------- answers count only once every clash is settled
+
+def _two_clashes(rm, wake_when, other_when):
+    """Two separate pairs of rules, one about discount and one about gift, that clash when `wake` rules apply."""
+    rm.add_action("gift", "number", owner="finance", min=0, max=100)
+    for word in ("discount", "gift"):
+        assert rm.add_rule(f"low {word}", "u1", when=wake_when, then={"action": word, "is": "at_most", "value": 10}, id=f"low_{word}").status == "live"
+    return {word: {"when": other_when, "then": {"action": word, "is": "at_least", "value": 30}, "id": f"high_{word}"} for word in ("discount", "gift")}
+
+
+def _rules_on_disk():
+    return {r["id"]: r["gives_way_to"] for r in json.loads(Path("rules.json").read_text())}
+
+
+def _cancelling_case(rm):
+    return rm.check({"discount": 20, "gift": 30}, {"seats": 5, "cancel": True}).status
+
+
+@pytest.fixture
+def retiring(rm):
+    """Retiring `floor` wakes two rules, and each clashes with another one."""
+    cancel = {"fact": "cancel", "is": "equals", "value": True}
+    rm.add_action("gift", "number", owner="finance", min=0, max=100)
+    at_least_20 = lambda w: {"action": w, "is": "at_least", "value": 20}
+    rm.add_rule("floor", "u1", then={"all": [at_least_20("discount"), at_least_20("gift")]}, id="floor")
+    for word in ("discount", "gift"):
+        rm.add_rule(f"low {word}", "u1", when=cancel, then={"action": word, "is": "at_most", "value": 10}, id=f"low_{word}")
+        assert rm.resolve(f"low_{word}", f"low_{word}", "u1").status == "live"
+        assert rm.add_rule(f"high {word}", "u1", when=cancel, then={"action": word, "is": "at_least", "value": 30}, id=f"high_{word}").status == "live"
+    assert rm.retire_rule("floor", "u1").rules == ["low_discount", "high_discount"]
+    return rm
+
+
+def test_rejecting_a_retirement_drops_the_answers_already_given(retiring):
+    before = _rules_on_disk()
+    assert _cancelling_case(retiring) == "block"
+    assert retiring.resolve("floor", "high_discount", "u1").status == "conflict"   # the second clash
+    assert _cancelling_case(retiring) == "block" and _rules_on_disk() == before
+    assert retiring.resolve("floor", "reject", "u1").status == "live"
+    assert _cancelling_case(retiring) == "block" and _rules_on_disk() == before
+
+
+def test_the_answers_take_effect_when_the_retirement_goes_through(retiring):
+    retiring.resolve("floor", "high_discount", "u1")
+    done = retiring.resolve("floor", "high_gift", "u1")
+    assert done.status == "retired" and ["low_discount"] in _rules_on_disk()["high_discount"]
+    assert retiring.check({"discount": 10, "gift": 10}, {"seats": 5, "cancel": True}).status == "allow"
+
+
+def test_rejecting_a_new_meaning_drops_the_answers_already_given(rm):
+    rm.define("big", {"fact": "seats", "is": "at_least", "value": 1000}, "u1")
+    others = _two_clashes(rm, {"definition": "big"}, {"fact": "seats", "is": "less_than", "value": 500})
+    for rule in others.values(): assert rm.add_rule("small", "u1", **rule).status == "live"
+    before = _rules_on_disk()
+    assert rm.define("big", {"fact": "seats", "is": "at_least", "value": 100}, "u1").status == "conflict"
+    assert rm.resolve("big", "high_discount", "u1").status == "conflict" and _rules_on_disk() == before
+    assert rm.resolve("big", "reject", "u1").status == "rejected" and _rules_on_disk() == before
+
+
+def test_rejecting_a_new_rule_drops_the_answers_already_given(rm):
+    rm.add_action("gift", "number", owner="finance", min=0, max=100)
+    for word in ("discount", "gift"): rm.add_rule(f"low {word}", "u1", then={"action": word, "is": "at_most", "value": 10}, id=f"low_{word}")
+    before = _rules_on_disk()
+    both = {"all": [{"action": w, "is": "at_least", "value": 30} for w in ("discount", "gift")]}
+    rm.add_rule("high", "u1", then=both, id="high")
+    assert rm.resolve("high", "low_discount", "u1").status == "conflict"
+    assert rm.resolve("high", "reject", "u1").status == "rejected"
+    assert {i: g for i, g in _rules_on_disk().items() if i != "high"} == before
+
+
+def test_a_malformed_held_answer_is_an_error_on_load(rm):
+    rm.add_rule("cap", "u1", then={"action": "discount", "is": "at_most", "value": 10}, id="cap")
+    rules = json.loads(Path("rules.json").read_text())
+    Path("rules.json").write_text(json.dumps([{**rules[0], "settled": [["cap"]]}]))
+    with pytest.raises(ValueError, match="rules.json: rule 'cap': settled"): RuleMerge()
