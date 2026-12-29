@@ -15,13 +15,20 @@ Every answer and change is appended to `decisions.json`. No model takes part in 
 | Decision | Chosen, instead of | Cost | Change our mind when |
 |---|---|---|---|
 | Z3 finds clashes (`logic.py`) | Comparing rules pairwise | Heavier dependency; slow at many rules | Three-way clashes stop mattering (they are why Z3 is here) |
-| Four plain JSON files | A database | One process only; whole file rewritten on every save (`core.py:395`) | Two writers are needed, or `decisions.json` is too big to rewrite |
-| Every call reloads the files (`core.py:62`) | Keeping state in memory | Extra read and validation per call | Reads are measured as the slow part (not measured) |
+| Four plain JSON files | A database | One process only; whole file rewritten on every save (`core.py:_save`) | Two writers are needed, or `decisions.json` is too big to rewrite |
+| Every call reloads the files (`core.py:_reload`) | Keeping state in memory | Extra read and validation per call | Reads are measured as the slow part (not measured) |
 | A change replays the past checks it can touch (`core.py:_touching`) | Replaying all of them, or telling owners nothing | Slow when a rule applies to many past checks | Most changes touch most of the log |
 | Numbers are whole numbers | Decimals | Store cents or tenths | Someone needs decimals (CLAUDE.md section 10) |
 | The model only drafts (`reader.py`) | Letting a model approve | Needs a person for every rule | Never (a promise in CLAUDE.md) |
 | Reader uses `urllib`, no SDK | An SDK per provider | Own retry and error code | Providers stop agreeing on `/chat/completions` |
 | Z3 limit 5 s, search limit 5,000 rounds | No limit | Hard cases answer `unknown` or `review` | Real use hits them. Reason for these two numbers: unknown |
+
+## Readable code
+
+The rules this code follows, so a stranger can read it:
+one statement per line; no line over 100 characters; a function does one job in about 30 lines;
+names say what they hold; no dense one-liners; each file opens by saying what it does, with the
+main calls first; comments say why.
 
 ## What it can handle
 
@@ -72,7 +79,7 @@ action), or to cap the log. Neither is done.
 | Limit | What happens | Safe? |
 |---|---|---|
 | Z3 takes over 5 s, or search passes 5,000 rounds | `check` says `unknown`; a change says `review` and does not take effect | Yes |
-| Two writers at once | Shared `.tmp` name (`core.py:396`), no lock: a crash or a lost change | No. One process only |
+| Two writers at once | Shared `.tmp` name (`core.py:_save`), no lock: a crash or a lost change | No. One process only |
 | Clashing live rules written into `rules.json` by hand | Loads; every touched check answers `block` | Yes for checks, but the promise "no clashes" is broken |
 | Decimals, time, running totals | Cannot be written as rules | Not applicable |
 | Reader against a live model | Never run (no valid key) | Unknown |
