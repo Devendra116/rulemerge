@@ -929,8 +929,8 @@ def test_rejecting_a_new_rule_drops_the_answers_already_given(rm):
     for word in ("discount", "gift"): rm.add_rule(f"low {word}", "u1", then={"action": word, "is": "at_most", "value": 10}, id=f"low_{word}")
     before = _rules_on_disk()
     both = {"all": [{"action": w, "is": "at_least", "value": 30} for w in ("discount", "gift")]}
-    rm.add_rule("high", "u1", then=both, id="high")
-    assert rm.resolve("high", "low_discount", "u1").status == "conflict"
+    first = rm.add_rule("high", "u1", then=both, id="high").rules       # either clash may be found first
+    assert rm.resolve("high", next(i for i in first if i != "high"), "u1").status == "conflict"
     assert rm.resolve("high", "reject", "u1").status == "rejected"
     assert {i: g for i, g in _rules_on_disk().items() if i != "high"} == before
 
@@ -940,3 +940,35 @@ def test_a_malformed_held_answer_is_an_error_on_load(rm):
     rules = json.loads(Path("rules.json").read_text())
     Path("rules.json").write_text(json.dumps([{**rules[0], "settled": [["cap"]]}]))
     with pytest.raises(ValueError, match="rules.json: rule 'cap': settled"): RuleMerge()
+
+
+# ---------------------------------------------------------------- open questions follow the people
+
+def test_a_waiting_rule_is_asked_of_whoever_holds_the_role_now(rm):
+    cap = {"action": "discount", "is": "at_most", "value": 15}
+    assert rm.add_rule("cap", "u2", then=cap, id="cap").ask == ["u1"]
+    rm.add_person("u3", "Meera", "finance")
+    assert RuleMerge().rules[0]["question"]["ask"] == ["u1", "u3"]
+    rm.remove_person("u1")
+    assert RuleMerge().rules[0]["question"]["ask"] == ["u3"]
+    assert rm.resolve("cap", "approve", "u3").status == "live"
+
+
+def test_a_vote_from_someone_who_left_does_not_break_the_next_question(rm):
+    rm.define("big", {"fact": "seats", "is": "at_least", "value": 1000}, "u2")
+    assert rm.add_rule("low", "u1", when={"definition": "big"}, then={"action": "discount", "is": "at_most", "value": 10}, id="low").status == "live"
+    assert rm.add_rule("high", "u1", when={"fact": "seats", "is": "less_than", "value": 500}, then={"action": "discount", "is": "at_least", "value": 30}, id="high").status == "live"
+    assert rm.define("big", {"fact": "seats", "is": "at_least", "value": 100}, "u2").ask == ["u1"]
+    assert rm.resolve("big", "approve", "u1").status == "conflict"
+    rm.add_person("u5", "Sam", "sales"); rm.remove_person("u2")          # the proposer, who had voted
+    again = rm.resolve("big", "high", "u1")
+    assert again.status == "review" and again.ask == ["u5"]
+    assert rm.resolve("big", "approve", "u5").status == "live"
+
+
+def test_the_only_person_who_can_say_what_they_meant_is_not_removed(rm):
+    two = [{"label": x, "when": {"all": []}, "then": {"action": "discount", "is": "at_most", "value": v}} for x, v in (("ten", 10), ("twenty", 20))]
+    rm.reader = lambda *a: {"meanings": two}
+    rm.add_rule("cap it", "u2", id="vague")
+    with pytest.raises(ValueError, match="vague"): rm.remove_person("u2")
+    rm.resolve("vague", "reject", "u2"); rm.remove_person("u2")

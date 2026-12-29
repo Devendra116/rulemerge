@@ -123,7 +123,7 @@ Ids are yours: use your own for people and cases. Rule ids are generated, or pas
 - **It searches the situations your vocabulary allows**, not just the ones you've seen. [Z3](https://github.com/Z3Prover/z3), a logic solver, looks for any case where no action satisfies all the rules, including three-way clashes where every pair is fine, and gives an example when it finds one.
 - **A search that can't finish is never a yes.** Z3 gets 5 seconds for each question, and a search stops after 5,000 rounds. If either limit is hit, a check answers `unknown`, and a change (a new rule, a retirement, a new meaning) answers `review` and does not take effect.
 - **Same rules, same answer.** No model takes part in a check.
-- **Only owners decide.** A rule about discounts goes live only when whoever owns discounts approves it. Text in a message can't approve anything; approvals come from the people you pass in.
+- **Only owners decide.** A rule about discounts goes live only when whoever owns discounts approves it. Text in a message can't approve anything; approvals come from the people you pass in. When people are added or removed, open questions are asked of whoever holds the role now.
 - **Missing facts are never a yes.** You get `unknown` and the list of what's missing.
 - **Changes are checked for clashes.** A new rule, a retired rule and a new meaning for a word are each checked against the live rules. If one would leave rules that can't all be followed, the owner settles it first and the old state stays in force until then. With several clashes, no answer takes effect until all are settled, and `reject` drops the ones already given. For a new meaning, the people whose rules it touches also see which past decisions would change.
 
@@ -133,6 +133,7 @@ The tests compare the solver with trying every possibility by hand on 300 random
 
 - It checks things you can state exactly. "Be warm" is out of scope.
 - It trusts the ids you pass in. Take them from your own login.
+- Adding and removing people is not checked against anyone. Whoever can call `add_person` can give themselves any role, so keep it away from your users and your agent.
 - Numbers are whole numbers only, so there are no decimals yet. Store cents or tenths instead: `1999` for $19.99, `5` for 0.5 mg.
 - No time or running totals yet: "ask Dana after two days" or "at most $5k a month" can't be written as rules. Pass a total in as a fact.
 - **One process only.** The four files are plain JSON. Two writers at once can crash or lose a change, and nothing locks them. Several writers need a database.

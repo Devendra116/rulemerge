@@ -178,13 +178,30 @@ class RuleMerge:
         validate.valid_name(role, "role"); self._reload()
         if id in self.team["people"]: raise ValueError(f"{id} is already a person here. Remove them first to change their role.")
         self.team["people"][id] = {"name": name, "role": role}
-        self._log(id, "person", "added", name=name, role=role); self._save()
+        self._log(id, "person", "added", name=name, role=role); self._reask(); self._save()
 
     def remove_person(self, id):
         self._reload(); role = self._person(id)["role"]
         if self._holders(role) == [id] and (needs := self._needing(role)):
             raise ValueError(f"{id} is the only {role}, and {', '.join(needs)} need that role. Add someone to the role first.")
-        del self.team["people"][id]; self._log(id, "person", "removed", role=role); self._save()
+        if mine := [i["id"] for i in self._waiting() if i["question"]["about"] == "meaning" and i["by"] == id]:
+            raise ValueError(f"only {id} can say what they meant by {', '.join(mine)}. Answer or reject that first.")
+        del self.team["people"][id]; self._log(id, "person", "removed", role=role); self._reask(); self._save()
+
+    def _waiting(self):
+        """Every rule and new meaning with an open question."""
+        items = [*self.rules, *[d["proposed"] for d in self.vocabulary["definitions"].values() if "proposed" in d]]
+        return [i for i in items if "question" in i]
+
+    def _reask(self):
+        """People changed, so who can answer may have too. A vote from someone who has left no longer counts."""
+        for item in self._waiting():
+            q = item["question"]
+            if q["about"] == "meaning": continue        # only the proposer can answer that
+            q["votes"] = {p: a for p, a in q["votes"].items() if p in self.team["people"]}
+            if (ask := self._reviewers(q["needs"], q["votes"])) != q["ask"]:
+                q["ask"] = ask
+                self._log(item["id"], "definition" if "means" in item else "rule", item["status_shown"], by=item["by"], ask=ask)
 
     def _needing(self, role):
         """What stops working, or stops loading, with nobody in this role: words it owns, rules and meanings that name its approval."""
@@ -251,7 +268,7 @@ class RuleMerge:
             return r
         needs = self._needs([rule])
         if self._reviewers(needs, [rule["by"], *rule["approved_by"]]):
-            return self._question(rule, "approval", "review", "Fits every live rule. Needs an owner's approval.", ["approve"], needs=needs, votes={rule["by"]: "approve"})
+            return self._question(rule, "approval", "review", "Fits every live rule. Needs an owner's approval.", ["approve"], needs=needs, votes=dict.fromkeys([rule["by"], *rule["approved_by"]], "approve"))
         before = self._replay(checks=self._touching([rule, *self._losers(rule)]))
         self._keep(rule)
         rule["status"] = "live"; rule["approved_by"] = rule["approved_by"] or [rule["by"]]; rule.pop("status_shown", None)
@@ -294,7 +311,7 @@ class RuleMerge:
         needs, before = [self.team["owners"][name], *self._needs(hit)], self._replay(checks=self._touching([*hit, *self._losers(new)], None, trial))
         changes = self._differences(before, trial, settled)
         if self._reviewers(needs, [new["by"], *new["approved_by"]]):
-            r = self._question(new, "approval", "review", f"Changes what '{name}' means in {len(hit)} live rule(s).", ["approve"], needs=needs, votes={new["by"]: "approve"})
+            r = self._question(new, "approval", "review", f"Changes what '{name}' means in {len(hit)} live rule(s).", ["approve"], needs=needs, votes=dict.fromkeys([new["by"], *new["approved_by"]], "approve"))
             r.rules, r.changes = [x["id"] for x in hit], changes
             return r
         live, hit_ids = self._with(self._live(), settled), {h["id"] for h in hit}
@@ -316,7 +333,7 @@ class RuleMerge:
         return Result(name, "live", f"Live as version {d['version'] + 1}.", changes=changes)
 
     def _question(self, item, about, status, message, options, ask=None, needs=None, votes=None, **extra):
-        votes = {p: a for p, a in (votes or {}).items() if any(self._person(p)["role"] in g for g in needs)}
+        votes = {p: a for p, a in (votes or {}).items() if p in self.team["people"] and any(self._person(p)["role"] in g for g in needs)}
         ask = ask or self._reviewers(needs, votes)
         item["question"] = {"about": about, "ask": ask, "options": [*options, "reject"], "needs": needs or [], "votes": votes, **extra}
         item["status_shown"] = status
